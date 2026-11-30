@@ -142,7 +142,6 @@ def main() -> None:
     web_state = AppState(
         www=config.www,
         challenge_tree=config.challenge_tree,
-        trivia=config.trivia,
         scoreboard=config.scoreboard,
         attempt=attempt,
         stage=stage,

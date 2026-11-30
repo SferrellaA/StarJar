@@ -1,6 +1,6 @@
 #!/bin/sh
 # Uninstall the challenge on the jar and clear the traces of using it.
-# Trivia, the scoreboard, operator networks, and the USB gadget stay.
+# The scoreboard, operator networks, and the USB gadget stay.
 # Does not reboot. This returns after the jar has cleared the logs from
 # this cleanup itself.
 set -eu

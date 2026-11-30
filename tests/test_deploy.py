@@ -36,7 +36,7 @@ def test_clean_uninstalls_the_challenge_and_clears_traces():
     assert "scripts/starjar-clean" in makefile
     assert "Does not remove the installed service" not in makefile
     assert "scoreboard" in help_text
-    assert "Trivia" in help_text
+    assert "Trivia" not in help_text
     assert "systemctl disable --now starjar.service starjar-leds.service" in script
     assert "rm -rf /opt/starjar" in script
     assert ".bash_history" in script

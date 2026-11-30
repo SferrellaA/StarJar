@@ -10,9 +10,8 @@ unless it gets in the way.
 
 A jar in the unit heritage room. It looks like an art piece. It is a CTF that
 a phone can solve, with a sniffer as an alternate path for phase one.
-Stage 3 is configurable trivia, not questions baked into Python. The point is
-still to make the player talk to whoever keeps the room. Do not put answers
-in the repo or on the Pi.
+Stage 3 is the phrase a person tells the player. There is no question file.
+The source holds only a hash of that phrase.
 
 Unplugging resets the attempt. The scoreboard does not reset.
 
@@ -54,7 +53,7 @@ Stage jump is a shell command, not a page on the LAN. A player who can see the j
 - `jump phase1-dry` — Morse the phase-one phrase on the strip. Do not leave the operator network.
 - `jump phase1` — real hunt. This disconnects `wlan0` and kills this SSH session unless ethernet is up. Say so before doing it.
 - `jump phase2` — web stage up on the current network, Morse the phase-two code. Do not drop Wi-Fi.
-- `jump victory` — trivia / scoreboard page, no radio change.
+- `jump victory` — phrase page, no radio change.
 - `jump leds` — LED self-test.
 
 ## Challenge mode
@@ -97,20 +96,9 @@ Sloppy on purpose, jailed for real. Several ways through, none of them a shell:
 
 No PHP. No player shell, command injection, webshell, or sudo. That idea belonged to a different CTF.
 
-After the code is accepted, render stage 3 from a trivia file. Swapping the
-set later is a file replace and a service restart, not a code change. No
-answer key in that file. No graybeard PIN unless the operator later asks for
-one, and then it stays out of git.
-
-Schema, committed as `trivia.example.toml`: a title, a short prompt ("ask
-someone who was there"), and an ordered list of questions. Placeholder text
-only. The unit's real questions are not committed.
-
-The service reads the live file from a path in `config.toml`, default
-`/var/lib/starjar/trivia.toml`, outside the challenge tree. The sloppy reader
-must not be able to reach it. Missing or unreadable file: show the prompt
-without questions, and do not crash the attempt. Restart picks up a new file.
-Unplug does not delete it.
+After the code is accepted, the page asks for the phrase a person tells the
+player. The source holds only its SHA-256. The page hashes the guess and
+compares. There is no trivia file.
 
 ## Scoreboard
 
@@ -135,7 +123,7 @@ Read-only root is still worth doing before the jar lives in the heritage room. I
 
 - PHP, shells, or any path onto the Pi.
 - CDN Brython.
-- Trivia answers, or a hardcoded question list.
+- A trivia file, or a hardcoded question list.
 - Persisting the SID or the phase-two code.
 - Resetting the scoreboard on unplug.
 - SPI as the data pin.

@@ -15,7 +15,6 @@ class Config:
     led_pin: int
     led_order: str
     attempt: Path
-    trivia: Path
     scoreboard: Path
     challenge_tree: Path
     www: Path
@@ -41,7 +40,6 @@ def load_config(path: Path, base: Path | None = None) -> Config:
         led_pin=int(leds.get("pin", 18)),
         led_order=str(leds.get("order", "RGB")),
         attempt=Path(str(paths.get("attempt", "/run/starjar"))),
-        trivia=Path(str(paths.get("trivia", "/var/lib/starjar/trivia.toml"))),
         scoreboard=Path(str(paths.get("scoreboard", DEFAULT_SCOREBOARD))),
         challenge_tree=relative("challenge_tree", "challenge_tree"),
         www=relative("www", "www"),

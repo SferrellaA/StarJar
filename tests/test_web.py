@@ -1,16 +1,27 @@
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
 from starjar.bench import LOCAL_CODE, LOCAL_SID, prepare_local
+from starjar.keeper import KEEPER_SHA256
 from starjar.secrets import Attempt, reset_attempt
-from starjar.web import SECRET_PATH, TAUNT_CODE, TAUNT_PATH, VALID_PAGES, AppState, debug_text, make_app
+from starjar.web import (
+    SECRET_PATH,
+    TAUNT_CODE,
+    TAUNT_PATH,
+    TAUNT_PHRASE,
+    VALID_PAGES,
+    AppState,
+    debug_text,
+    make_app,
+)
 from tests.conftest import writable_run_dir
 
 
-def _state(tmp_path: Path, attempt: Attempt, trivia: Path | None = None) -> AppState:
+def _state(tmp_path: Path, attempt: Attempt) -> AppState:
     root = tmp_path / "challenge_tree"
     (root / "images").mkdir(parents=True)
     www = tmp_path / "www"
@@ -21,7 +32,6 @@ def _state(tmp_path: Path, attempt: Attempt, trivia: Path | None = None) -> AppS
     return AppState(
         www=www,
         challenge_tree=root,
-        trivia=trivia or (tmp_path / "missing.toml"),
         scoreboard=tmp_path / "scoreboard.json",
         attempt=attempt,
     )
@@ -51,6 +61,7 @@ async def test_debug_hides_the_code_and_secret_route_requires_it(tmp_path: Path)
         right_body = await right.text()
         assert right.status == 200
         assert "Ask someone who was there." in right_body
+        assert "What did they say?" in right_body
         assert "<li>" not in right_body
         assert attempt.code not in right_body
         assert "Traceback" not in right_body
@@ -58,12 +69,9 @@ async def test_debug_hides_the_code_and_secret_route_requires_it(tmp_path: Path)
 
 async def test_jail_over_http_and_scoreboard_is_not_the_reader(tmp_path: Path):
     attempt = Attempt("AB12CD34", "Q7K2")
-    outside = tmp_path / "trivia.toml"
-    outside.write_text(
-        'title = "T"\nprompt = "Ask someone who was there."\nquestions = ["One."]\n',
-        encoding="utf-8",
-    )
-    state = _state(tmp_path, attempt, trivia=outside)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("One.\n", encoding="utf-8")
+    state = _state(tmp_path, attempt)
     (state.challenge_tree / "leak").symlink_to(outside)
     state.scoreboard.write_text('[{"initials":"AL","time":9,"code":"Q7K2"}]\n', encoding="utf-8")
     (state.challenge_tree / "scoreboard.json").write_text('[{"initials":"NO","time":1}]\n', encoding="utf-8")
@@ -117,6 +125,49 @@ async def test_jail_over_http_and_scoreboard_is_not_the_reader(tmp_path: Path):
 
         page = await client.get("/")
         assert page.status == 200
+
+
+async def test_keeper_phrase_is_asked_for_and_never_shown(tmp_path: Path):
+    attempt = Attempt("AB12CD34", "Q7K2")
+    phrase = "told-by-the-keeper"
+    state = _state(tmp_path, attempt)
+    state.keeper_sha256 = hashlib.sha256(phrase.encode("utf-8")).hexdigest()
+    app = make_app(state)
+    async with TestClient(TestServer(app)) as client:
+        debug = await client.get("/debug")
+        assert phrase not in await debug.text()
+        assert KEEPER_SHA256 not in await debug.text()
+
+        early = await client.post(SECRET_PATH, data={"phrase": phrase})
+        early_body = await early.text()
+        assert phrase not in early_body
+        assert "That is the one." not in early_body
+        assert TAUNT_CODE.strip() in early_body
+
+        opened = await client.post(SECRET_PATH, data={"code": attempt.code})
+        opened_body = await opened.text()
+        assert opened.status == 200
+        assert "What did they say?" in opened_body
+        assert "Ask someone who was there." in opened_body
+        assert phrase not in opened_body
+        assert state.keeper_sha256 not in opened_body
+        assert KEEPER_SHA256 not in opened_body
+        assert attempt.code not in opened_body
+
+        wrong = await client.post(SECRET_PATH, data={"phrase": "nope"})
+        wrong_body = await wrong.text()
+        assert TAUNT_PHRASE in wrong_body
+        assert "What did they say?" in wrong_body
+        assert phrase not in wrong_body
+        assert state.keeper_sha256 not in wrong_body
+        assert "That is the one." not in wrong_body
+
+        right = await client.post(SECRET_PATH, data={"phrase": phrase})
+        right_body = await right.text()
+        assert "That is the one." in right_body
+        assert phrase not in right_body
+        assert state.keeper_sha256 not in right_body
+        assert attempt.code not in right_body
 
 
 async def test_raw_dotdot_does_not_escape(tmp_path: Path):
@@ -188,7 +239,6 @@ async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):
     try:
         state = prepare_local(Path("."), attempt_dir, scoreboard)
         assert state.attempt == Attempt(LOCAL_SID, LOCAL_CODE)
-        assert state.trivia.name == "trivia.example.toml"
         app = make_app(state)
         async with TestClient(TestServer(app)) as client:
             page = await client.get("/")
@@ -202,7 +252,8 @@ async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):
             assert TAUNT_CODE.strip() in await wrong.text()
             right = await client.post(SECRET_PATH, data={"code": LOCAL_CODE})
             body = await right.text()
-            assert "Placeholder question one." in body
+            assert "What did they say?" in body
+            assert "<li>" not in body
             assert LOCAL_CODE not in body
             assert "Traceback" not in body
     finally:
@@ -219,8 +270,10 @@ def test_config_example_has_pin_18_and_no_secrets():
     assert config.led_pin == 18
     assert config.led_count == 50
     assert config.attempt == Path("/run/starjar")
-    assert config.trivia == Path("/var/lib/starjar/trivia.toml")
+    assert "trivia" not in text
     assert config.scoreboard == Path("/var/lib/starjar/scoreboard.json")
+    assert not Path("trivia.example.toml").exists()
+    assert not Path("starjar/trivia.py").exists()
     from starjar.leds import pwm_kwargs
 
     kwargs = pwm_kwargs(config.led_count, config.led_pin, config.led_order)

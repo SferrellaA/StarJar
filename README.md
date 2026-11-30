@@ -13,7 +13,7 @@ uv sync
 make
 ```
 
-`make` and `make help` explain the commands. `make test` runs the unit tests, and the jar tests too if the jar is plugged in. `make install` copies the checkout to the jar and enables the boot service. `make demo` walks a challenge, and installs it first if it is not already running. Leaving that walkthrough, by any path, runs `make clean`. `make shell` opens the USB shell. `make clean` removes build artifacts here. On the jar, if it is plugged in, it uninstalls the challenge and clears shell history and logs. Trivia and the scoreboard stay.
+`make` and `make help` explain the commands. `make test` runs the unit tests, and the jar tests too if the jar is plugged in. `make install` copies the checkout to the jar and enables the boot service. `make demo` walks a challenge, and installs it first if it is not already running. Leaving that walkthrough, by any path, runs `make clean`. `make shell` opens the USB shell. `make clean` removes build artifacts here. On the jar, if it is plugged in, it uninstalls the challenge and clears shell history and logs. The scoreboard stays.
 
 
 `scripts/serve-local.py` serves that same site on `127.0.0.1:8080` so a failing website test can be opened in a browser. It is a laptop fixture, not the jar.
@@ -30,4 +30,3 @@ The board has no RTC. Until it has a route, NTP cannot run, and a reboot leaves 
 
 Joke figures are generators in `challenge_tree/images/`. Preview them with `scripts/render-figures.sh`. The visual spec is `scripts/figures.md`. An empty images directory is still fine.
 
-The live trivia file is `/var/lib/starjar/trivia.toml`, or the path in `config.toml`. It is not in git. `trivia.example.toml` is the schema and placeholders only.

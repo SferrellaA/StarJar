@@ -26,7 +26,6 @@ def prepare_local(root: Path, attempt_dir: Path, scoreboard: Path) -> AppState:
     return AppState(
         www=root / "www",
         challenge_tree=root / "challenge_tree",
-        trivia=root / "trivia.example.toml",
         scoreboard=scoreboard,
         attempt=attempt,
     )

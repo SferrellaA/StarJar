@@ -18,11 +18,8 @@ config.toml
 *.local.toml
 .pi/
 
-# Live stage-3 set and a scoreboard copied off the Pi. Commit trivia.example.toml.
-trivia.env
-trivia.toml
+# A scoreboard copied off the Pi.
 scoreboard.json
-!trivia.example.toml
 
 # Editor and OS junk. Decoy backups in the challenge tree are part of the puzzle.
 *~

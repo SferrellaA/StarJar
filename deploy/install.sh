@@ -12,7 +12,8 @@ fi
 install -d -o star -g star -m 0755 /opt/starjar
 rm -rf /opt/starjar/starjar /opt/starjar/www /opt/starjar/challenge_tree
 cp -a "$src/starjar" "$src/www" "$src/challenge_tree" /opt/starjar/
-cp -a "$src/trivia.example.toml" "$src/config.example.toml" /opt/starjar/
+cp -a "$src/config.example.toml" /opt/starjar/
+rm -f /opt/starjar/trivia.example.toml
 chown -R star:star /opt/starjar
 
 install -d -o root -g star -m 0755 /etc/starjar
@@ -27,7 +28,6 @@ order = "RGB"
 
 [paths]
 attempt = "/run/starjar"
-trivia = "/var/lib/starjar/trivia.toml"
 scoreboard = "/var/lib/starjar/scoreboard.json"
 challenge_tree = "/opt/starjar/challenge_tree"
 www = "/opt/starjar/www"
@@ -43,10 +43,11 @@ fi
 install -d -o star -g star -m 0750 /var/lib/starjar /run/starjar
 chown star:star /var/lib/starjar /run/starjar
 chmod 0750 /var/lib/starjar /run/starjar
-if [ ! -f /var/lib/starjar/trivia.toml ]; then
-  cp /opt/starjar/trivia.example.toml /var/lib/starjar/trivia.toml
-  chown star:star /var/lib/starjar/trivia.toml
-  chmod 0640 /var/lib/starjar/trivia.toml
+rm -f /var/lib/starjar/trivia.toml
+if [ -f /etc/starjar/config.toml ] && grep -q '^trivia' /etc/starjar/config.toml; then
+  grep -v '^trivia' /etc/starjar/config.toml > /etc/starjar/config.toml.new
+  cat /etc/starjar/config.toml.new > /etc/starjar/config.toml
+  rm -f /etc/starjar/config.toml.new
 fi
 
 install -d -o star -g star -m 0750 /run/starjar
