@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
+import threading
 import traceback
 from dataclasses import dataclass
 from html import escape
@@ -14,17 +16,16 @@ from aiohttp import web
 
 from starjar.jail import JailError, resolve_inside
 from starjar.keeper import KEEPER_SHA256, phrase_matches
-from starjar.scoreboard import load_public
-from starjar.secrets import Attempt
+from starjar.scoreboard import load_public, record
+from starjar.secrets import Attempt, valid_secret_path
 
-SECRET_PATH = "/debrief"
 TAUNT_PATH = "Nothing in the jar by that name."
 TAUNT_CODE = "That is not what the jar is spelling."
 TAUNT_PHRASE = "That is not what they said."
 STAGE3_COOKIE = "starjar-stage3"
+FINAL_COOKIE = "starjar-final"
+_SIGN_LOCK = threading.Lock()
 TEXT_SUFFIXES = {".py", ".txt", ".toml", ".md", ".html", ".css"}
-# Concrete pages only. The glob is the hint, not a page.
-VALID_PAGES = ("/", "/debug", SECRET_PATH, "/scoreboard", "/get/", "/get/images")
 
 
 @dataclass
@@ -33,10 +34,15 @@ class AppState:
     challenge_tree: Path
     scoreboard: Path
     attempt: Attempt
+    # Random each boot. /get/* names it. robots.txt does not.
+    secret_path: str
+    # /run/starjar on the jar. The once-per-boot sign lives here, not on the board.
+    attempt_dir: Path | None = None
     # idle, phase1, phase1-dry, phase2, victory, leds. Not a secret.
     stage: str = "phase2"
     # Digest of the phrase a person says. Not the phrase.
     keeper_sha256: str = KEEPER_SHA256
+    signed: bool = False
 
 
 STATE_KEY = web.AppKey("state", AppState)
@@ -45,14 +51,18 @@ SHOW_ERRORS = web.AppKey("show_errors", bool)
 
 
 def make_app(state: AppState) -> web.Application:
+    if not valid_secret_path(state.secret_path):
+        raise ValueError("secret path")
     app = web.Application(middlewares=[guard])
     app[STATE_KEY] = state
     app.router.add_get("/", index)
     app.router.add_get("/brython.js", www_file("brython.js"))
     app.router.add_get("/brython_stdlib.js", www_file("brython_stdlib.js"))
     app.router.add_get("/debug", debug)
-    app.router.add_get(SECRET_PATH, debrief_form)
-    app.router.add_post(SECRET_PATH, debrief_submit)
+    app.router.add_get("/robots.txt", robots)
+    secret = state.secret_path
+    app.router.add_get(secret, debrief_form)
+    app.router.add_post(secret, debrief_submit)
     app.router.add_get("/get", listing_root)
     app.router.add_get("/get/", listing_root)
     app.router.add_get("/get/{path:.*}", read_tail)
@@ -67,6 +77,8 @@ async def guard(request: web.Request, handler):
         return _taunt(TAUNT_PATH, status=404)
     try:
         return await handler(request)
+    except web.HTTPException:
+        raise
     except (JailError, FileNotFoundError):
         return _taunt(TAUNT_PATH, status=404)
     except Exception:
@@ -78,7 +90,7 @@ async def guard(request: web.Request, handler):
 async def index(request: web.Request) -> web.StreamResponse:
     state = _state(request)
     if state.stage == "victory":
-        return web.Response(text=_stage3_page(), content_type="text/html")
+        return web.Response(text=_stage3_page(request), content_type="text/html")
     return await _www(request, "index.html")
 
 
@@ -112,10 +124,18 @@ def debug_text(stage: str) -> str:
     return f"{prose}\nstage: {label}"
 
 
-async def debrief_form(_request: web.Request) -> web.Response:
+async def robots(request: web.Request) -> web.Response:
+    path = _state(request).challenge_tree / "robots.txt"
+    if not path.is_file() or path.is_symlink():
+        return _taunt(TAUNT_PATH, status=404)
+    return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/plain")
+
+
+async def debrief_form(request: web.Request) -> web.Response:
+    action = escape(_state(request).secret_path, quote=True)
     body = (
         "<!DOCTYPE html><html><body>"
-        '<form method="post" action="/debrief">'
+        f'<form method="post" action="{action}">'
         '<label>Code <input name="code" autocomplete="off"></label>'
         '<button type="submit">Enter</button>'
         "</form></body></html>"
@@ -126,18 +146,18 @@ async def debrief_form(_request: web.Request) -> web.Response:
 async def debrief_submit(request: web.Request) -> web.Response:
     state = _state(request)
     form = await request.post()
-    phrase = form.get("phrase", "")
-    if not isinstance(phrase, str):
-        phrase = ""
+    phrase = _text(form.get("phrase"))
+    initials = _text(form.get("initials"))
+    message = _text(form.get("message"))
     # A phrase with no LED cookie is just a wrong code. Do not confirm the second gate.
     if phrase and _may_offer_phrase(request, state):
-        return _phrase_result(state, phrase.strip())
-    given = form.get("code", "")
-    if not isinstance(given, str):
-        given = ""
+        return _phrase_result(request, state, phrase.strip(), initials, message)
+    if _final_ok(request, state):
+        return _sign_or_ask(request, state, initials, message)
+    given = _text(form.get("code"))
     if not _same(given, state.attempt.code):
         return _taunt(TAUNT_CODE, status=200)
-    response = web.Response(text=_stage3_page(), content_type="text/html")
+    response = web.Response(text=_stage3_page(request), content_type="text/html")
     response.set_cookie(
         STAGE3_COOKIE,
         _stage3_token(state.attempt.code),
@@ -155,16 +175,22 @@ async def listing_root(request: web.Request) -> web.Response:
 async def read_tail(request: web.Request) -> web.StreamResponse:
     requested = request.match_info.get("path", "")
     if requested == "*":
-        return _pages_error()
+        return _pages_error(request)
     return _serve_tree(request, requested)
 
 
 async def scoreboard_route(request: web.Request) -> web.Response:
-    path = _state(request).scoreboard
-    try:
-        entries = load_public(path)
-    except (OSError, json.JSONDecodeError, KeyError, TypeError):
-        entries = []
+    entries = _board(request)
+    if _wants_html(request):
+        page = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            "<title>Challengers</title></head><body>"
+            "<h1>Challengers</h1><ul>"
+            + _board_list(entries)
+            + "</ul></body></html>"
+        )
+        return web.Response(text=page, content_type="text/html")
     return web.json_response(entries)
 
 
@@ -204,46 +230,176 @@ def _state(request: web.Request) -> AppState:
     return request.app[STATE_KEY]
 
 
-def _stage3_page(note: str = "") -> str:
+def _stage3_page(request: web.Request, note: str = "", solved: bool = False) -> str:
     note_html = "<p>" + escape(note) + "</p>" if note else ""
+    if solved:
+        lead = "<p>That is the one.</p>"
+    else:
+        lead = "<p>Ask someone who was there.</p>"
     return (
         '<!DOCTYPE html><html><head><meta charset="utf-8">'
         "<title>After the code</title></head><body>"
         "<h1>After the code</h1>"
-        "<p>Ask someone who was there.</p>"
+        + lead
         + note_html
-        + '<form method="post" action="/debrief">'
-        '<label>What did they say? <input name="phrase" autocomplete="off"></label> '
-        '<button type="submit">Enter</button>'
-        "</form></body></html>"
+        + _sign_form(_state(request).secret_path, solved)
+        + "<h2>Challengers</h2><ul>"
+        + _board_list(_board(request))
+        + "</ul></body></html>"
     )
 
 
-def _phrase_result(state: AppState, given: str) -> web.Response:
-    if phrase_matches(given, state.keeper_sha256):
-        page = (
-            '<!DOCTYPE html><html><head><meta charset="utf-8">'
-            "<title>After the code</title></head><body>"
-            "<h1>After the code</h1>"
-            "<p>That is the one.</p>"
-            "</body></html>"
+def _sign_form(path: str, solved: bool) -> str:
+    phrase = ""
+    if not solved:
+        phrase = (
+            '<label>What did they say? <input name="phrase" autocomplete="off"></label> '
         )
-        return web.Response(text=page, content_type="text/html")
-    return web.Response(text=_stage3_page(TAUNT_PHRASE), content_type="text/html")
+    button = "Sign" if solved else "Enter"
+    action = escape(path, quote=True)
+    return (
+        f'<form method="post" action="{action}">'
+        + phrase
+        + '<label>Name or initials <input name="initials" maxlength="24" autocomplete="off"></label> '
+        '<label>Message <input name="message" maxlength="160" autocomplete="off"></label> '
+        f'<button type="submit">{button}</button>'
+        "</form>"
+    )
+
+
+def _phrase_result(
+    request: web.Request,
+    state: AppState,
+    given: str,
+    initials: str,
+    message: str,
+) -> web.Response:
+    if not phrase_matches(given, state.keeper_sha256):
+        return web.Response(text=_stage3_page(request, TAUNT_PHRASE), content_type="text/html")
+    if _already_signed(state):
+        raise web.HTTPSeeOther("/scoreboard")
+    if not initials.strip():
+        return _ask_for_name(request, state, "")
+    return _sign_or_ask(request, state, initials, message)
+
+
+def _sign_or_ask(request: web.Request, state: AppState, initials: str, message: str) -> web.Response:
+    if _already_signed(state):
+        raise web.HTTPSeeOther("/scoreboard")
+    if not initials.strip():
+        return _ask_for_name(request, state, "Write a name or initials.")
+    with _SIGN_LOCK:
+        if _already_signed(state):
+            raise web.HTTPSeeOther("/scoreboard")
+        try:
+            record(state.scoreboard, initials, message, secrets=_secrets(state))
+        except ValueError:
+            return _ask_for_name(request, state, "Write a name or initials.")
+        except OSError:
+            return _ask_for_name(request, state, "The jar could not keep that.")
+        _mark_signed(state)
+    raise web.HTTPSeeOther("/scoreboard")
+
+
+def _ask_for_name(request: web.Request, state: AppState, note: str) -> web.Response:
+    response = web.Response(text=_stage3_page(request, note, solved=True), content_type="text/html")
+    response.set_cookie(
+        FINAL_COOKIE,
+        _final_token(state.attempt.code),
+        httponly=True,
+        samesite="Lax",
+        path="/",
+    )
+    return response
+
+
+def _already_signed(state: AppState) -> bool:
+    if state.signed:
+        return True
+    path = _signed_path(state)
+    return path is not None and path.is_file()
+
+
+def _mark_signed(state: AppState) -> None:
+    state.signed = True
+    path = _signed_path(state)
+    if path is None:
+        return
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return
+    os.close(fd)
+
+
+def _signed_path(state: AppState) -> Path | None:
+    if state.attempt_dir is None:
+        return None
+    path = state.attempt_dir / "signed"
+    if path.is_symlink():
+        return None
+    return path
+
+
+def _board(request: web.Request) -> list[dict]:
+    state = _state(request)
+    try:
+        return load_public(state.scoreboard, _secrets(state))
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return []
+
+
+def _board_list(entries: list[dict]) -> str:
+    rows = []
+    for entry in entries:
+        name = escape(str(entry.get("initials", "")))
+        message = escape(str(entry.get("message", "")))
+        if not name:
+            continue
+        if message:
+            rows.append(f"<li>{name} — {message}</li>")
+        else:
+            rows.append(f"<li>{name}</li>")
+    return "".join(rows) if rows else "<li>No one has signed yet.</li>"
+
+
+def _wants_html(request: web.Request) -> bool:
+    accept = request.headers.get("Accept", "")
+    html_at = accept.find("text/html")
+    if html_at < 0:
+        return False
+    json_at = accept.find("application/json")
+    return json_at < 0 or html_at < json_at
+
+
+def _secrets(state: AppState) -> tuple[str, ...]:
+    return (state.attempt.sid, state.attempt.code)
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
 
 
 def _may_offer_phrase(request: web.Request, state: AppState) -> bool:
     if state.stage == "victory":
         return True
-    return _cookie_ok(request, state)
+    return _cookie_ok(request, state, STAGE3_COOKIE, _stage3_token(state.attempt.code))
 
 
-def _cookie_ok(request: web.Request, state: AppState) -> bool:
-    return _same(request.cookies.get(STAGE3_COOKIE, ""), _stage3_token(state.attempt.code))
+def _final_ok(request: web.Request, state: AppState) -> bool:
+    return _cookie_ok(request, state, FINAL_COOKIE, _final_token(state.attempt.code))
+
+
+def _cookie_ok(request: web.Request, state: AppState, name: str, expected: str) -> bool:
+    return _same(request.cookies.get(name, ""), expected)
 
 
 def _stage3_token(code: str) -> str:
     return hmac.new(code.encode("ascii"), b"starjar-stage3", "sha256").hexdigest()
+
+
+def _final_token(code: str) -> str:
+    return hmac.new(code.encode("ascii"), b"starjar-final", "sha256").hexdigest()
 
 
 def _same(given: str, expected: str) -> bool:
@@ -252,8 +408,22 @@ def _same(given: str, expected: str) -> bool:
     return hmac.compare_digest(given, expected)
 
 
-def _pages_error() -> web.Response:
-    text = "Valid pages:\n" + "\n".join(VALID_PAGES) + "\n"
+def valid_pages(state: AppState) -> tuple[str, ...]:
+    """Concrete pages only. The glob is the hint, not a page."""
+
+    return (
+        "/",
+        "/debug",
+        state.secret_path,
+        "/scoreboard",
+        "/robots.txt",
+        "/get/",
+        "/get/images",
+    )
+
+
+def _pages_error(request: web.Request) -> web.Response:
+    text = "Valid pages:\n" + "\n".join(valid_pages(_state(request))) + "\n"
     return web.Response(status=400, text=text, content_type="text/plain")
 
 

@@ -9,7 +9,7 @@ from random import Random
 
 from aiohttp import web
 
-from starjar.secrets import Attempt, load_or_create
+from starjar.secrets import Attempt, load_or_create, load_or_create_gate
 from starjar.web import SHOW_ERRORS, AppState, make_app
 
 # Obvious fixture. Not an attempt secret, and not written on the Pi.
@@ -20,7 +20,8 @@ LOCAL_CODE = "L0C1"
 def prepare_local(root: Path, attempt_dir: Path, scoreboard: Path) -> AppState:
     root = Path(root)
     _write_fixture(attempt_dir)
-    attempt = load_or_create(attempt_dir, Random(0))
+    rng = Random(0)
+    attempt = load_or_create(attempt_dir, rng)
     if attempt != Attempt(LOCAL_SID, LOCAL_CODE):
         raise RuntimeError("local fixture was not reread")
     return AppState(
@@ -28,6 +29,8 @@ def prepare_local(root: Path, attempt_dir: Path, scoreboard: Path) -> AppState:
         challenge_tree=root / "challenge_tree",
         scoreboard=scoreboard,
         attempt=attempt,
+        secret_path=load_or_create_gate(attempt_dir, rng),
+        attempt_dir=attempt_dir,
     )
 
 

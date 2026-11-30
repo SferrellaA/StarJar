@@ -21,7 +21,7 @@ from starjar.leds import DOT_COLOR, DASH_COLOR, OFF, paint
 from starjar.mode import association_in_progress, decide
 from starjar.morse import WORD_GAP, Signal, encode, iter_signals, phase_one_phrase
 from starjar.radio import RadioError, RadioHelper
-from starjar.secrets import Attempt, load_or_create
+from starjar.secrets import Attempt, load_or_create, load_or_create_gate
 from starjar.web import AppState, make_app
 
 UNIT_S = 0.25
@@ -137,13 +137,17 @@ def main() -> None:
             mode = "challenge"
     _log(f"mode {mode}")
     rng_mod = __import__("random")
-    attempt = load_or_create(attempt_dir, rng_mod.SystemRandom())
+    rng = rng_mod.SystemRandom()
+    attempt = load_or_create(attempt_dir, rng)
+    secret_path = load_or_create_gate(attempt_dir, rng)
     stage = "idle" if held or mode == "diagnostic" else "phase1"
     web_state = AppState(
         www=config.www,
         challenge_tree=config.challenge_tree,
         scoreboard=config.scoreboard,
         attempt=attempt,
+        secret_path=secret_path,
+        attempt_dir=attempt_dir,
         stage=stage,
     )
     box = Box(

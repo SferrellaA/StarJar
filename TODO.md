@@ -87,10 +87,11 @@ Figures are Python generators in `challenge_tree/images/*.py`. The page loads th
 Sloppy on purpose, jailed for real. Several ways through, none of them a shell:
 
 - View source shows Brython and names a list endpoint.
-- Directory listing of the challenge tree. It does not name the secret path.
-- `/get/*` returns a 400 and lists the valid pages, including the secret path. No `robots.txt`. No routes backup.
-- A debug route that names the stage. In phase two it says the jar is now spelling the code. It does not contain the code.
-- The secret path accepts only the code on the LEDs.
+- Directory listing of the challenge tree. It names `robots.txt`. It does not name the secret path.
+- `robots.txt` overshares the stable paths. It does not name the secret path. No routes backup.
+- `/get/*` returns a 400 and lists the valid pages, including the secret path. That list is how the path is found.
+- A debug route that names the stage. In phase two it says the jar is now spelling the code. It does not contain the code, and it does not name the secret path.
+- The secret path is a random 16-letter lowercase string, different each boot, kept in `/run/starjar/gate`. It accepts only the code on the LEDs. Do not put it back to `/debrief`. Do not print it.
 
 `realpath` the file reads. Reject `..`, absolute paths, and symlinks that leave the challenge tree. An open read would expose NetworkManager profiles and `/home/star/.ssh` to whoever is on the attempt network. Wrong guesses get a taunt, not a traceback.
 
@@ -102,7 +103,7 @@ compares. There is no trivia file.
 
 ## Scoreboard
 
-Persistent across unplug. Initials and time. Atomic write (temp file, then rename) plus a backup, because the reset method is pulling the plug. Store it outside the challenge tree, for example `/var/lib/starjar/scoreboard.json`. A public route may return those fields. The sloppy file reader must not be how it is served, and must not be able to reach it.
+Persistent across unplug. After the phase-two code is accepted, that page asks for the phrase, a name or initials, and a short message, and lists who has signed. Best-effort sanitation on both strings. The phrase has to match before a line is written. That write works once per boot, then the jar sends the browser to `/scoreboard`. The once-only gate lives with the attempt, under `/run/starjar`, not in the scoreboard file. Unplug clears the gate. Stored fields are initials, message, and time. Atomic write (temp file, then rename) plus a backup, because the reset method is pulling the plug. Store the board outside the challenge tree, for example `/var/lib/starjar/scoreboard.json`. A public route may return those fields, and the opening page shows that list. The sloppy file reader must not be how it is served, and must not be able to reach it.
 
 Attempt secrets and the scoreboard are different state. Do not put them in the same file.
 

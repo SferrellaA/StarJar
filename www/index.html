@@ -32,6 +32,12 @@ header <= H1("STOP DOING ") <= CODE("Reverse engineering")
 header <= ASIDE("APIS WERE NOT MEANT TO BE UNDERSTOOD")
 document <= header
 
+board = SECTION()
+board <= H2() <= A("Challengers", href="/scoreboard")
+listing = UL()
+document <= board
+board <= listing
+
 arguments = UL()
 arguments <= LI("YEARS OF REVERSE ENGINEERING yet NO REAL-WORLD USE FOR understanding compiled CODE")
 arguments <= LI("sure we are not relaying information that could be used against us")
@@ -119,6 +125,35 @@ def add_figures(req):
 # figures are optional. an empty images directory must not throw.
 # list endpoint: /get/images
 ajax.get("/get/images", mode="text", oncomplete=add_figures)
+
+import json
+
+def show_board(req):
+    try:
+        if req.status != 200:
+            return
+        entries = json.loads(req.text or "[]")
+    except Exception:
+        return
+    if not isinstance(entries, list):
+        return
+    shown = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("initials") or "").strip()
+        message = str(entry.get("message") or "").strip()
+        if not name:
+            continue
+        shown.append(name + " — " + message if message else name)
+    if not shown:
+        listing <= LI("No one has signed yet.")
+        return
+    for line in shown:
+        listing <= LI(line)
+
+# public from the start. signing is a different gate.
+ajax.get("/scoreboard", mode="text", oncomplete=show_board)
 
 document <= P() <= STRONG("IF REVERSE ENGINEERING WAS REAL HOW COME NOBODY THOUGHT OF PUBLISHING SOURCE CODE")
 document <= P() <= STRONG("THEY'VE PLAYED US FOR ABSOLUTE FOOLS")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import string
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from random import Random
 TOKEN_ALPHABET = string.ascii_uppercase + string.digits
 SID_LENGTH = 8
 CODE_LENGTH = 4
+GATE_LENGTH = 16
+_GATE = re.compile(r"/[a-z]{16}\Z")
 
 
 class AttemptPathError(ValueError):
@@ -48,6 +51,36 @@ def new_code(rng: Random, sid: str) -> str:
         code = "".join(rng.choice(TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
         if any(char.isdigit() for char in code) and code != sid:
             return code
+
+
+def valid_secret_path(value: str) -> bool:
+    return bool(_GATE.fullmatch(value))
+
+
+def new_secret_path(rng: Random) -> str:
+    return "/" + "".join(rng.choice(string.ascii_lowercase) for _ in range(GATE_LENGTH))
+
+
+def load_or_create_gate(directory: Path, rng: Random) -> str:
+    """The code page. Same boot rereads it. Unplug drops it. Not a log line."""
+
+    directory = assert_attempt_dir(directory)
+    path = directory / "gate"
+    if path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise IncompleteAttempt(directory.name)
+        try:
+            text = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError) as exc:
+            raise IncompleteAttempt(directory.name) from exc
+        if not valid_secret_path(text):
+            raise IncompleteAttempt(directory.name)
+        return text
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    value = new_secret_path(rng)
+    _write_new(path, value)
+    return value
 
 
 def load_or_create(directory: Path, rng: Random) -> Attempt:
