@@ -25,7 +25,7 @@ test:
 	fi
 
 shell:
-	scripts/starjar-shell
+	@scripts/starjar-shell
 
 demo:
 	uv run scripts/starjar-demo

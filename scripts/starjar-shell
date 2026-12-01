@@ -1,10 +1,14 @@
 #!/bin/sh
 # Open a shell on the Pi over the USB cable.
 #
-# WSL: Windows ssh.exe. The WSL network namespace cannot see the gadget.
-# Linux: find the gadget NIC, give this host an address, and ssh. No default
-# route is added. If the NIC is not up, fall back to the gadget serial port
-# (the Pi auto-logs in as star).
+# WSL cannot see the gadget NIC. The link-local address is still reachable
+# through the Windows host, and Linux ssh is what allocates a pty on a WSL
+# terminal. Windows ssh.exe does not: -t refuses ("stdin is not a terminal"),
+# so the shell has no prompt and no line editing. Use ssh.exe only when that
+# address is not reachable from this namespace. Its key is
+# %USERPROFILE%\.ssh\starjar. Linux: find the gadget NIC, give this host an
+# address, and ssh. No default route is added. If the NIC is not up, fall
+# back to the gadget serial port (the Pi auto-logs in as star).
 #
 # Key is ~/.ssh/starjar, not in git. With no key, Linux ssh tries the agent
 # and the default keys. Extra arguments are a remote command, not a shell.
@@ -150,10 +154,17 @@ ssh_one() {
   shift
   tty_opt=
   if [ "$#" -eq 0 ]; then
-    tty_opt=-t
+    # ssh.exe only honors -t when stdin is a Windows console. A WSL pty is
+    # not one, so force the remote pty. Linux ssh sees the terminal and -t
+    # is enough; -tt would allocate one for a piped command too.
+    if [ "$ssh_bin" = "ssh.exe" ]; then
+      tty_opt=-tt
+    else
+      tty_opt=-t
+    fi
   fi
   if [ -n "$identity" ]; then
-    # $tty_opt is either empty or -t.
+    # $tty_opt is either empty, -t, or -tt.
     "$ssh_bin" -i "$identity" -o IdentitiesOnly=yes \
       -o ConnectTimeout=4 -o StrictHostKeyChecking=accept-new \
       $tty_opt "$user@$host" "$@"
@@ -242,35 +253,101 @@ explain_ssh_failure() {
   exit 255
 }
 
-if is_wsl && command -v ssh.exe >/dev/null 2>&1; then
-  ssh_bin=ssh.exe
+tcp_open() {
+  host=$1
+  if command -v nc >/dev/null 2>&1; then
+    if nc -z -w 2 "$host" 22 >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 -c 'import socket,sys
+s=socket.socket(); s.settimeout(2)
+try:
+    s.connect((sys.argv[1], 22))
+except OSError:
+    raise SystemExit(1)' "$host"; then
+      return 0
+    fi
+    return 1
+  fi
+  return 1
+}
+
+# One client per invocation. A failed ssh has already been handed stdin, so
+# do not fall through to ssh.exe afterwards. When the jar is up, 169.254.55.1
+# answers immediately and the rest of the list is not probed.
+wsl_can_use_linux_ssh() {
+  for host in $hosts; do
+    if tcp_open "$host"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+windows_key_paths() {
+  [ -n "${win_identity:-}" ] && return 0
+  command -v cmd.exe >/dev/null 2>&1 || return 1
   # cmd.exe reads the script's stdin unless it is closed. That ate the
   # morse-visual upload before ssh.exe could send it.
   win_home=$(cmd.exe /d /c "echo %USERPROFILE%" </dev/null 2>/dev/null | tr -d '\r')
-  identity=$(printf '%s/.ssh/starjar' "$win_home" | sed 's#\\#/#g')
-  key_on_disk=$(wslpath -u "$win_home")/.ssh/starjar
-else
-  ssh_bin=ssh
+  [ -n "$win_home" ] || return 1
+  win_identity=$(printf '%s/.ssh/starjar' "$win_home" | sed 's#\\#/#g')
+  win_key_on_disk=$(wslpath -u "$win_home")/.ssh/starjar
+}
+
+choose_client() {
+  if ! is_wsl; then
+    ssh_bin=ssh
+    identity="${STARJAR_SSH_KEY:-$HOME/.ssh/starjar}"
+    key_on_disk=$identity
+    if [ ! -e "$key_on_disk" ]; then
+      # Agent and default keys. The Pi may already trust this machine.
+      identity=
+    fi
+    return 0
+  fi
+
+  if wsl_can_use_linux_ssh; then
+    ssh_bin=ssh
+    identity="${STARJAR_SSH_KEY:-$HOME/.ssh/starjar}"
+    key_on_disk=$identity
+    if [ -e "$key_on_disk" ]; then
+      return 0
+    fi
+    if windows_key_paths && [ -e "$win_key_on_disk" ]; then
+      identity=$win_key_on_disk
+      key_on_disk=$win_key_on_disk
+      return 0
+    fi
+    printf 'missing key: %s\n' "$identity" >&2
+    exit 1
+  fi
+
+  if command -v ssh.exe >/dev/null 2>&1 && windows_key_paths && [ -e "$win_key_on_disk" ]; then
+    ssh_bin=ssh.exe
+    identity=$win_identity
+    key_on_disk=$win_key_on_disk
+    return 0
+  fi
+
   identity="${STARJAR_SSH_KEY:-$HOME/.ssh/starjar}"
-  key_on_disk=$identity
-fi
+  if [ -e "$identity" ]; then
+    ssh_bin=ssh
+    key_on_disk=$identity
+    return 0
+  fi
+  printf 'missing key: %s\n' "${win_identity:-$identity}" >&2
+  exit 1
+}
 
 ssh_err=$(mktemp)
 ssh_one_err=$(mktemp)
 trap 'rm -f "$ssh_err" "$ssh_one_err"' EXIT
 
-if [ ! -e "$key_on_disk" ]; then
-  if is_wsl; then
-    printf 'missing key: %s\n' "$identity" >&2
-    exit 1
-  fi
-  identity="${STARJAR_SSH_KEY:-$HOME/.ssh/starjar}"
-  if [ ! -e "$identity" ]; then
-    # Agent and default keys. The Pi may already trust this machine.
-    identity=
-    ssh_bin=ssh
-  fi
-fi
+choose_client
 
 rc=0
 try_hosts "$@" || rc=$?
