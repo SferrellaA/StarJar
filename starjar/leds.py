@@ -1,5 +1,6 @@
 """PWM on GPIO 18. Fake strip for tests. The real driver is imported only when opened."""
 
+import sys
 from dataclasses import dataclass, field
 
 DOT_COLOR = (246, 209, 6)
@@ -36,6 +37,68 @@ class FakeStrip:
 
     def show(self) -> None:
         self.frames.append(tuple(self._current))
+
+
+class MockLed:
+    """Laptop stand-in. One status line, rewritten when the color changes."""
+
+    def __init__(self, count: int = 1, stream=None) -> None:
+        self.count = count
+        self._stream = sys.stdout if stream is None else stream
+        self._current = [0] * count
+        self._shown: tuple[int, ...] | None = None
+        self._width = 0
+        self._open = False
+
+    def numPixels(self) -> int:
+        return self.count
+
+    def setPixelColor(self, index: int, packed: int) -> None:
+        self._current[index] = packed
+
+    def show(self) -> None:
+        state = tuple(self._current)
+        if state == self._shown:
+            return
+        self._shown = state
+        text = f"LED: {led_name(state)}"
+        self._width = max(self._width, len(text))
+        self._stream.write("\r" + text.ljust(self._width))
+        self._stream.flush()
+        self._open = True
+
+    def finish(self) -> None:
+        """End the status line so the next print is not glued to it."""
+
+        if not self._open:
+            return
+        self._stream.write("\n")
+        self._stream.flush()
+        self._open = False
+
+
+def led_name(pixels: tuple[int, ...]) -> str:
+    if not pixels:
+        return "Off"
+    colors = {_unpack(value) for value in pixels}
+    if len(colors) != 1:
+        return "Mixed"
+    rgb = colors.pop()
+    names = {
+        OFF: "Off",
+        RED: "Red",
+        GREEN: "Green",
+        DASH_COLOR: "Blue",
+        DOT_COLOR: "Yellow",
+    }
+    if rgb in names:
+        return names[rgb]
+    red, green, blue = rgb
+    return f"{red},{green},{blue}"
+
+
+def _unpack(value: int) -> tuple[int, int, int]:
+    return ((value >> 16) & 255, (value >> 8) & 255, value & 255)
 
 
 def pwm_kwargs(count: int, pin: int, order: str) -> dict[str, object]:
