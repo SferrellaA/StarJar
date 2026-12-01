@@ -17,7 +17,21 @@ from aiohttp import web
 from starjar.config import load_config
 from starjar.ipc import COMMANDS, CONTROL_SOCKET
 from starjar.ledpipe import SocketStrip
-from starjar.leds import DOT_COLOR, DASH_COLOR, OFF, paint
+from starjar.leds import (
+    CYCLE_HOLD_S,
+    DOT_COLOR,
+    DASH_COLOR,
+    GREEN,
+    JOIN_FLASHES,
+    JOIN_OFF_S,
+    JOIN_ON_S,
+    OFF,
+    PHASE3_COLORS,
+    PHASE3_HOLD_S,
+    RED,
+    cycle_colors,
+    paint,
+)
 from starjar.mode import association_in_progress, decide
 from starjar.morse import WORD_GAP, Signal, encode, iter_signals, phase_one_phrase
 from starjar.radio import RadioError, RadioHelper
@@ -85,6 +99,9 @@ class Box:
     changed: threading.Event = field(default_factory=threading.Event)
     generation: int = 0
     resume: str = "idle"
+    join_flash: bool = False
+    fail_flash: bool = False
+    cue: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def secrets(self) -> tuple[str, str]:
@@ -102,6 +119,38 @@ class Box:
     def set_associated(self, associated: bool) -> None:
         with self.lock:
             self.associated = associated
+
+    def arm_join_flash(self) -> None:
+        with self.lock:
+            self.join_flash = True
+
+    def take_join_flash(self) -> bool:
+        with self.lock:
+            armed = self.join_flash
+            self.join_flash = False
+            return armed
+
+    def arm_fail_flash(self) -> None:
+        """Cut the current pattern. The stage does not change."""
+
+        with self.lock:
+            self.fail_flash = True
+            self.cue += 1
+            self.changed.set()
+
+    def take_fail_flash(self) -> bool:
+        with self.lock:
+            armed = self.fail_flash
+            self.fail_flash = False
+            return armed
+
+    def live(self, gen: int, cue: int) -> bool:
+        with self.lock:
+            return not self.stop.is_set() and self.generation == gen and self.cue == cue
+
+    def frame(self) -> tuple[str, int, int]:
+        with self.lock:
+            return self.stage, self.generation, self.cue
 
     def snapshot(self) -> tuple[str, str, bool, int]:
         with self.lock:
@@ -157,13 +206,15 @@ def main() -> None:
         attempt=attempt,
         web=web_state,
     )
+    web_state.on_stage = box.set_stage
+    web_state.on_fail = box.arm_fail_flash
     strip = SocketStrip(config.led_count)
     paint(strip, OFF)
     strip.show()
     _start_web(web_state, config.host, config.port)
     control = threading.Thread(target=_control, args=(box,), name="control", daemon=True)
     control.start()
-    morse = threading.Thread(target=_morse, args=(box, strip), name="morse", daemon=True)
+    morse = threading.Thread(target=_morse, args=(box, strip, helper), name="morse", daemon=True)
     morse.start()
     radio = threading.Thread(target=_radio, args=(box, helper), name="radio", daemon=True)
     radio.start()
@@ -226,35 +277,32 @@ def _one_command(conn: socket.socket, box: Box) -> None:
 
 
 def _radio(box: Box, helper: RadioHelper) -> None:
+    """Drop a cancelled hunt. The connect itself waits until the Morse finishes."""
+
+    hunting = False
     while not box.stop.is_set():
-        _mode, stage, _associated, gen = box.snapshot()
-        if not radio_wanted(stage):
+        _mode, stage, associated, _gen = box.snapshot()
+        if radio_wanted(stage):
+            hunting = True
             box.wait(0.5)
             continue
-        try:
-            helper.ensure()
-            if _phase1(box, gen) and helper.joined():
-                box.set_associated(True)
-                box.set_stage("phase2")
-                continue
-            if not _phase1(box, gen):
-                _drop_attempt(helper)
-                continue
-            helper.up()
-            if _phase1(box, gen) and helper.joined():
-                box.set_associated(True)
-                box.set_stage("phase2")
-                continue
-            if not _phase1(box, gen):
-                _drop_attempt(helper)
-        except RadioError:
-            _log("wlan0 connect attempt failed", box.secrets())
-        box.wait(2)
+        if hunting and not associated:
+            _drop_attempt(helper)
+        hunting = False
+        box.wait(0.5)
 
 
 def _phase1(box: Box, seen: int) -> bool:
     _mode, stage, _associated, gen = box.snapshot()
     return phase1_still(stage, gen, seen)
+
+
+def _joined(box: Box) -> None:
+    """Association landed. The strip flashes green, then spells the code."""
+
+    box.set_associated(True)
+    box.arm_join_flash()
+    box.set_stage("phase2")
 
 
 def _drop_attempt(helper: RadioHelper) -> None:
@@ -264,30 +312,75 @@ def _drop_attempt(helper: RadioHelper) -> None:
         _log("could not drop the attempt network")
 
 
-def _morse(box: Box, strip: SocketStrip) -> None:
+def _attempt(box: Box, helper: RadioHelper, seen: int) -> None:
+    """One connect, after the SID has been spelled. A miss leaves the stage alone."""
+
+    if not _phase1(box, seen):
+        return
+    try:
+        helper.ensure()
+        if not _phase1(box, seen):
+            _drop_attempt(helper)
+            return
+        if helper.joined():
+            _joined(box)
+            return
+        if not _phase1(box, seen):
+            _drop_attempt(helper)
+            return
+        helper.up()
+        if _phase1(box, seen) and helper.joined():
+            _joined(box)
+            return
+        if not _phase1(box, seen):
+            _drop_attempt(helper)
+    except RadioError:
+        _log("wlan0 connect attempt failed", box.secrets())
+        if not _phase1(box, seen):
+            _drop_attempt(helper)
+
+
+def _morse(box: Box, strip: SocketStrip, helper: RadioHelper) -> None:
     while not box.stop.is_set():
-        _mode, stage, _associated, gen = box.snapshot()
+        stage, gen, cue = box.frame()
+        if box.take_fail_flash():
+            _flashes(strip, box, gen, cue, RED)
+            continue
         if stage in {"phase1", "phase1-dry"}:
             signals = iter_signals(phase_one_phrase(box.attempt.sid))
             signals.append(Signal(False, WORD_GAP))
-            _play(signals, strip, box, gen)
+            _play(signals, strip, box, gen, cue)
+            if not box.live(gen, cue):
+                continue
+            if not radio_wanted(stage):
+                continue
+            _attempt(box, helper, gen)
+            if box.live(gen, cue) and _phase1(box, gen):
+                _flashes(strip, box, gen, cue, RED)
         elif stage == "phase2":
+            if box.take_join_flash() and not _flashes(strip, box, gen, cue, GREEN):
+                continue
             signals = encode(box.attempt.code) + [Signal(False, WORD_GAP)]
-            _play(signals, strip, box, gen)
+            _play(signals, strip, box, gen, cue)
+        elif stage == "phase3":
+            _hold_colors(PHASE3_COLORS, PHASE3_HOLD_S, strip, box, gen, cue)
+        elif stage == "victory":
+            _hold_colors(cycle_colors(), CYCLE_HOLD_S, strip, box, gen, cue)
         elif stage == "leds":
-            _self_test(strip, box, gen)
-            box.set_stage(box.resume or "idle")
+            _self_test(strip, box, gen, cue)
+            if box.live(gen, cue):
+                box.set_stage(box.resume or "idle")
         else:
             paint(strip, OFF)
             strip.show()
             box.wait(0.5)
 
 
-def _play(signals, strip: SocketStrip, box: Box, gen: int) -> None:
+def _play(signals, strip: SocketStrip, box: Box, gen: int, cue: int) -> None:
     def sleep_units(units: int) -> None:
         remaining = units * UNIT_S
         while remaining > 0:
-            if box.stop.is_set() or box.generation != gen:
+            if not box.live(gen, cue):
                 raise _Cut
             step = min(0.05, remaining)
             time.sleep(step)
@@ -301,13 +394,40 @@ def _play(signals, strip: SocketStrip, box: Box, gen: int) -> None:
         return
 
 
-def _self_test(strip: SocketStrip, box: Box, gen: int) -> None:
-    for color in (DOT_COLOR, DASH_COLOR, OFF):
-        if box.stop.is_set() or box.generation != gen:
+def _flashes(strip: SocketStrip, box: Box, gen: int, cue: int, color) -> bool:
+    for _ in range(JOIN_FLASHES):
+        if not _paint_for(strip, box, gen, cue, color, JOIN_ON_S):
+            return False
+        if not _paint_for(strip, box, gen, cue, OFF, JOIN_OFF_S):
+            return False
+    return True
+
+
+def _hold_colors(colors, seconds: float, strip: SocketStrip, box: Box, gen: int, cue: int) -> None:
+    for color in colors:
+        if not _paint_for(strip, box, gen, cue, color, seconds):
             return
-        paint(strip, color)
-        strip.show()
-        time.sleep(0.4)
+
+
+def _paint_for(strip: SocketStrip, box: Box, gen: int, cue: int, color, seconds: float) -> bool:
+    if not box.live(gen, cue):
+        return False
+    paint(strip, color)
+    strip.show()
+    remaining = seconds
+    while remaining > 0:
+        if not box.live(gen, cue):
+            return False
+        step = min(0.05, remaining)
+        time.sleep(step)
+        remaining -= step
+    return box.live(gen, cue)
+
+
+def _self_test(strip: SocketStrip, box: Box, gen: int, cue: int) -> None:
+    for color in (DOT_COLOR, DASH_COLOR, OFF):
+        if not _paint_for(strip, box, gen, cue, color, 0.4):
+            return
 
 
 def _log(message: str, secrets: tuple[str, ...] = ()) -> None:

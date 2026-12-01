@@ -9,7 +9,16 @@ from pathlib import Path
 CONTROL_SOCKET = Path("/run/starjar/control.sock")
 LED_SOCKET = Path("/run/starjar/leds.sock")
 
-COMMANDS = ("idle", "phase1-dry", "phase1", "phase2", "victory", "leds", "status")
+COMMANDS = (
+    "idle",
+    "phase1-dry",
+    "phase1",
+    "phase2",
+    "phase3",
+    "victory",
+    "leds",
+    "status",
+)
 
 PHASE1_WARNING = (
     "phase1 disconnects wlan0. This SSH session dies unless ethernet is up."

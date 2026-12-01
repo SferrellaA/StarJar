@@ -53,7 +53,8 @@ Stage jump is a shell command, not a page on the LAN. A player who can see the j
 - `jump phase1-dry` — Morse the phase-one phrase on the strip. Do not leave the operator network.
 - `jump phase1` — real hunt. This disconnects `wlan0` and kills this SSH session unless ethernet is up. Say so before doing it.
 - `jump phase2` — web stage up on the current network, Morse the phase-two code. Do not drop Wi-Fi.
-- `jump victory` — phrase page, no radio change.
+- `jump phase3` — blue and yellow on the strip. The code has not been accepted. Do not drop Wi-Fi.
+- `jump victory` — phrase page, color cycle on the strip, no radio change.
 - `jump leds` — LED self-test.
 
 ## Challenge mode

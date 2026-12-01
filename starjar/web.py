@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -38,11 +39,14 @@ class AppState:
     secret_path: str
     # /run/starjar on the jar. The once-per-boot sign lives here, not on the board.
     attempt_dir: Path | None = None
-    # idle, phase1, phase1-dry, phase2, victory, leds. Not a secret.
+    # idle, phase1, phase1-dry, phase2, phase3, victory, leds. Not a secret.
     stage: str = "phase2"
     # Digest of the phrase a person says. Not the phrase.
     keeper_sha256: str = KEEPER_SHA256
     signed: bool = False
+    # Service wires these to the LED loop. Tests may leave them unset.
+    on_stage: Callable[[str], None] | None = None
+    on_fail: Callable[[], None] | None = None
 
 
 STATE_KEY = web.AppKey("state", AppState)
@@ -116,7 +120,14 @@ def debug_text(stage: str) -> str:
             "It has not left its current network."
         ),
         "phase2": "Phase two. The jar is now spelling the code.",
-        "victory": "Victory. The page is asking for the phrase. The strip is not spelling the code.",
+        "phase3": (
+            "Phase three. The strip is alternating blue and yellow. "
+            "It is not spelling the code."
+        ),
+        "victory": (
+            "Victory. The page is asking for the phrase. "
+            "The strip is cycling colors. It is not spelling the code."
+        ),
         "leds": "LED self-test. The strip is not spelling a code.",
     }
     prose = lines.get(stage, "The jar is between stages.")
@@ -132,7 +143,11 @@ async def robots(request: web.Request) -> web.Response:
 
 
 async def debrief_form(request: web.Request) -> web.Response:
-    action = escape(_state(request).secret_path, quote=True)
+    state = _state(request)
+    # The form is phase three. The strip stops spelling until the code is accepted.
+    if state.stage == "phase2":
+        _advance(state, "phase3")
+    action = escape(state.secret_path, quote=True)
     body = (
         "<!DOCTYPE html><html><body>"
         f'<form method="post" action="{action}">'
@@ -156,7 +171,9 @@ async def debrief_submit(request: web.Request) -> web.Response:
         return _sign_or_ask(request, state, initials, message)
     given = _text(form.get("code"))
     if not _same(given, state.attempt.code):
+        _fail(state)
         return _taunt(TAUNT_CODE, status=200)
+    _advance(state, "victory")
     response = web.Response(text=_stage3_page(request), content_type="text/html")
     response.set_cookie(
         STAGE3_COOKIE,
@@ -230,6 +247,23 @@ def _state(request: web.Request) -> AppState:
     return request.app[STATE_KEY]
 
 
+def _advance(state: AppState, stage: str) -> None:
+    """Move the shared stage. The callback wakes the strip."""
+
+    if state.stage == stage:
+        return
+    state.stage = stage
+    if state.on_stage is not None:
+        state.on_stage(stage)
+
+
+def _fail(state: AppState) -> None:
+    """Wrong code or phrase. The strip cuts in, then starts its pattern over."""
+
+    if state.on_fail is not None:
+        state.on_fail()
+
+
 def _stage3_page(request: web.Request, note: str = "", solved: bool = False) -> str:
     note_html = "<p>" + escape(note) + "</p>" if note else ""
     if solved:
@@ -275,6 +309,7 @@ def _phrase_result(
     message: str,
 ) -> web.Response:
     if not phrase_matches(given, state.keeper_sha256):
+        _fail(state)
         return web.Response(text=_stage3_page(request, TAUNT_PHRASE), content_type="text/html")
     if _already_signed(state):
         raise web.HTTPSeeOther("/scoreboard")

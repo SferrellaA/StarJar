@@ -5,6 +5,16 @@ from dataclasses import dataclass, field
 DOT_COLOR = (246, 209, 6)
 DASH_COLOR = (1, 22, 137)
 OFF = (0, 0, 0)
+GREEN = (0, 200, 40)
+RED = (200, 0, 0)
+# Longer than a dash (0.75s). Each color holds this long.
+PHASE3_HOLD_S = 1.5
+CYCLE_HOLD_S = 0.45
+JOIN_FLASHES = 3
+JOIN_ON_S = 0.15
+JOIN_OFF_S = 0.1
+# Blue, then yellow. The same two Morse colors, not a code.
+PHASE3_COLORS = (DASH_COLOR, DOT_COLOR)
 
 
 @dataclass
@@ -56,6 +66,53 @@ def open_strip(count: int, pin: int = 18, order: str = "RGB"):
 def packed(rgb: tuple[int, int, int]) -> int:
     red, green, blue = rgb
     return (red << 16) | (green << 8) | blue
+
+
+def wheel(step: int, steps: int = 12) -> tuple[int, int, int]:
+    """One solid color in a repeating hue loop. Not a per-pixel rainbow."""
+
+    if steps < 1:
+        raise ValueError(steps)
+    sector = (step % steps) * 6 / steps
+    index = int(sector)
+    frac = sector - index
+    rise = int(255 * frac)
+    fall = 255 - rise
+    ramps = (
+        (255, rise, 0),
+        (fall, 255, 0),
+        (0, 255, rise),
+        (0, fall, 255),
+        (rise, 0, 255),
+        (255, 0, fall),
+    )
+    return ramps[index]
+
+
+def cycle_colors(steps: int = 12) -> tuple[tuple[int, int, int], ...]:
+    return tuple(wheel(step, steps) for step in range(steps))
+
+
+def flash_colors(color: tuple[int, int, int]) -> tuple[tuple[int, int, int], ...]:
+    """Three quick flashes of one color. Same timing as the green join cue."""
+
+    frames: list[tuple[int, int, int]] = []
+    for _ in range(JOIN_FLASHES):
+        frames.append(color)
+        frames.append(OFF)
+    return tuple(frames)
+
+
+def join_flash_colors() -> tuple[tuple[int, int, int], ...]:
+    """Three greens, each followed by off. The connect cue, not a code."""
+
+    return flash_colors(GREEN)
+
+
+def fail_flash_colors() -> tuple[tuple[int, int, int], ...]:
+    """Three reds. A missed network, a wrong code, or a wrong phrase."""
+
+    return flash_colors(RED)
 
 
 def paint(strip, rgb: tuple[int, int, int]) -> None:

@@ -321,12 +321,16 @@ async def test_raw_dotdot_does_not_escape(tmp_path: Path):
 
 def test_debug_narrates_the_stage_and_hides_the_code():
     attempt = Attempt("AB12CD34", "Q7K2")
-    for stage in ("idle", "phase1", "phase1-dry", "phase2", "victory", "leds", "nope"):
+    for stage in ("idle", "phase1", "phase1-dry", "phase2", "phase3", "victory", "leds", "nope"):
         text = debug_text(stage)
         assert attempt.sid not in text
         assert attempt.code not in text
         assert "stage: " in text
     assert "The jar is now spelling the code." in debug_text("phase2")
+    assert "alternating blue and yellow" in debug_text("phase3")
+    assert "not spelling the code" in debug_text("phase3")
+    assert "cycling colors" in debug_text("victory")
+    assert "not spelling the code" in debug_text("victory")
     assert "now spelling the code" not in debug_text("idle")
     assert "stage: unknown" in debug_text("nope")
     assert "nope" not in debug_text("nope")
@@ -357,6 +361,43 @@ def test_committed_tree_names_the_list_and_the_secret_path():
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
     ]
     assert figures == []
+
+
+async def test_the_secret_page_changes_the_strip_stage(tmp_path: Path):
+    attempt = Attempt("AB12CD34", "Q7K2")
+    state = _state(tmp_path, attempt)
+    seen: list[str] = []
+    fails: list[str] = []
+    state.on_stage = seen.append
+    state.on_fail = lambda: fails.append("fail")
+    app = make_app(state)
+    async with TestClient(TestServer(app)) as client:
+        opened = await client.get(GATE)
+        assert opened.status == 200
+        assert attempt.code not in await opened.text()
+        assert state.stage == "phase3"
+        assert seen == ["phase3"]
+
+        wrong = await client.post(GATE, data={"code": "NOPE"})
+        assert TAUNT_CODE.strip() in await wrong.text()
+        assert state.stage == "phase3"
+        assert seen == ["phase3"]
+        assert fails == ["fail"]
+
+        right = await client.post(GATE, data={"code": attempt.code})
+        assert "What did they say?" in await right.text()
+        assert attempt.code not in await right.text()
+        assert state.stage == "victory"
+        assert seen == ["phase3", "victory"]
+        assert fails == ["fail"]
+
+        phrase = "told-by-the-keeper"
+        state.keeper_sha256 = hashlib.sha256(phrase.encode("utf-8")).hexdigest()
+        missed = await client.post(GATE, data={"phrase": "nope"})
+        assert TAUNT_PHRASE in await missed.text()
+        assert state.stage == "victory"
+        assert fails == ["fail", "fail"]
+        assert phrase not in await missed.text()
 
 
 async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):

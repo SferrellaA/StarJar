@@ -135,7 +135,15 @@ def test_debug_page_and_jump_status_hide_the_attempt():
     status = remote("/usr/local/bin/jump status")
     payload = json.loads(status)
     assert payload["ok"] is True
-    assert payload["stage"] in {"idle", "phase1", "phase1-dry", "phase2", "victory", "leds"}
+    assert payload["stage"] in {
+        "idle",
+        "phase1",
+        "phase1-dry",
+        "phase2",
+        "phase3",
+        "victory",
+        "leds",
+    }
     assert "sid" not in payload
     for secret in secrets:
         if secret in debug or secret in status:
