@@ -47,7 +47,12 @@ async def test_debug_hides_the_code_and_secret_route_requires_it(tmp_path: Path)
         debug = await client.get("/debug")
         debug_body = await debug.text()
         assert debug.status == 200
-        assert debug_body.strip() == debug_text("phase2")
+        assert "text/html" in debug.headers["Content-Type"]
+        assert 'src="/brython.js"' in debug_body
+        assert "linear-gradient" in debug_body
+        assert ".css" not in debug_body
+        for line in debug_text("phase2").splitlines():
+            assert line in debug_body
         assert "The jar is now spelling the code." in debug_body
         assert "stage: phase2" in debug_body
         assert attempt.code not in debug_body
@@ -143,6 +148,9 @@ async def test_jail_over_http_and_scoreboard_is_not_the_reader(tmp_path: Path):
         shown_body = await shown.text()
         assert shown.status == 200
         assert "text/html" in shown.headers["Content-Type"]
+        assert 'src="/brython.js"' in shown_body
+        assert "linear-gradient" in shown_body
+        assert ".css" not in shown_body
         assert "AL" in shown_body
         assert "Q7K2" not in shown_body
         assert "code" not in shown_body
@@ -250,8 +258,9 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
             body = await board.text()
             assert "Al" in body
             assert "alert(1)" in body
-            assert "<script>" not in body
+            assert "<script>alert" not in body
             assert "<b>" not in body
+            assert "linear-gradient" in body
             assert "Sam" in body
             assert "was here" in body
             assert attempt.code not in body
@@ -386,7 +395,8 @@ async def test_debug_names_a_live_red_or_green_flash(tmp_path: Path):
         stale = await (await client.get("/debug")).text()
         assert "red flashing" not in stale
         assert "green flashing" not in stale
-        assert stale.strip() == debug_text("phase2")
+        for line in debug_text("phase2").splitlines():
+            assert line in stale
 
 
 async def test_the_secret_page_changes_the_strip_stage(tmp_path: Path):

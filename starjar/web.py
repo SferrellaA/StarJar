@@ -10,7 +10,6 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
-from html import escape
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -111,7 +110,7 @@ def www_file(name: str):
 async def debug(request: web.Request) -> web.Response:
     state = _state(request)
     flash = flash_name(state.strip_cue, time.monotonic())
-    return web.Response(text=debug_text(state.stage, flash) + "\n", content_type="text/plain")
+    return web.Response(text=_debug_page(state.stage, flash), content_type="text/html")
 
 
 def flash_name(cue: tuple[str, float], now: float) -> str:
@@ -166,15 +165,7 @@ async def debrief_form(request: web.Request) -> web.Response:
     # The form is phase three. Blue and yellow until the phrase is accepted.
     if state.stage == "phase2":
         _advance(state, "phase3")
-    action = escape(state.secret_path, quote=True)
-    body = (
-        "<!DOCTYPE html><html><body>"
-        f'<form method="post" action="{action}">'
-        '<label>Code <input name="code" autocomplete="off"></label>'
-        '<button type="submit">Enter</button>'
-        "</form></body></html>"
-    )
-    return web.Response(text=body, content_type="text/html")
+    return web.Response(text=_code_page(state.secret_path), content_type="text/html")
 
 
 async def debrief_submit(request: web.Request) -> web.Response:
@@ -191,7 +182,7 @@ async def debrief_submit(request: web.Request) -> web.Response:
     given = _text(form.get("code"))
     if not _same(given, state.attempt.code):
         _fail(state)
-        return _taunt(TAUNT_CODE, status=200)
+        return web.Response(text=_notice(TAUNT_CODE), content_type="text/html")
     # The code opens the phrase. The strip stays blue and yellow until that matches.
     if state.stage != "victory":
         _advance(state, "phase3")
@@ -220,15 +211,7 @@ async def read_tail(request: web.Request) -> web.StreamResponse:
 async def scoreboard_route(request: web.Request) -> web.Response:
     entries = _board(request)
     if _wants_html(request):
-        page = (
-            '<!DOCTYPE html><html><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>Challengers</title></head><body>"
-            "<h1>Challengers</h1><ul>"
-            + _board_list(entries)
-            + "</ul></body></html>"
-        )
-        return web.Response(text=page, content_type="text/html")
+        return web.Response(text=_board_page(entries), content_type="text/html")
     return web.json_response(entries)
 
 
@@ -285,40 +268,170 @@ def _fail(state: AppState) -> None:
         state.on_fail()
 
 
-def _stage3_page(request: web.Request, note: str = "", solved: bool = False) -> str:
-    note_html = "<p>" + escape(note) + "</p>" if note else ""
-    if solved:
-        lead = "<p>That is the one.</p>"
-    else:
-        lead = "<p>Ask someone who was there.</p>"
+# Same look as the landing page. Brython writes the style element. No stylesheet file.
+LOOK = """
+html { min-height: 100%; background-color: #e5f4f8; background-image: linear-gradient(148deg, #fbfdfe 0%, #e5f4f8 46%, #c7e6f1 100%); background-attachment: fixed; }
+body { margin: 2rem auto; max-width: 40rem; line-height: 1.45; font-family: Georgia, serif; color: #222; background: transparent; padding: 0 1rem 2rem; }
+h1 { font-family: Impact, sans-serif; letter-spacing: 0.03em; }
+h2 { font-family: Georgia, serif; font-weight: 700; }
+aside { font-family: sans-serif; font-weight: 700; }
+li { margin: 0.4rem 0; }
+form { margin: 1.2rem 0 1.6rem; }
+label { display: block; margin: 0.75rem 0; font-family: sans-serif; font-weight: 700; }
+input { display: block; width: 100%; max-width: 28rem; box-sizing: border-box; margin-top: 0.35rem; font: 1rem Georgia, serif; padding: 0.45rem 0.55rem; border: 1px solid #bbb; background: #fff; }
+button { font-family: sans-serif; font-weight: 700; margin-top: 0.4rem; padding: 0.45rem 0.9rem; border: 1px solid #222; background: #fff; }
+.scrollmenu { display: flex; gap: 1rem; overflow-x: auto; align-items: flex-start; }
+figure { margin: 0; flex: 0 0 auto; text-align: center; }
+figcaption { color: #c40000; font-family: sans-serif; font-weight: 700; font-size: 0.9rem; max-width: 28rem; white-space: normal; }
+svg, img { background: #fff; border: 1px solid #bbb; }
+""".strip()
+
+
+def _py(value: object) -> str:
+    """A Python literal that cannot close the surrounding script tag."""
+
+    dumped = json.dumps(value, ensure_ascii=False)
+    return dumped.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def _page(title: str, script: str) -> str:
+    program = (
+        "from browser import document\n"
+        "from browser.html import *\n"
+        "\n"
+        "document.select_one('head') <= STYLE('''"
+        + LOOK
+        + "''')\n"
+        + script
+    )
     return (
-        '<!DOCTYPE html><html><head><meta charset="utf-8">'
-        "<title>After the code</title></head><body>"
-        "<h1>After the code</h1>"
-        + lead
-        + note_html
-        + _sign_form(_state(request).secret_path, solved)
-        + "<h2>Challengers</h2><ul>"
-        + _board_list(_board(request))
-        + "</ul></body></html>"
+        "<!DOCTYPE html>\n<html>\n<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{title}</title>\n"
+        '<script src="/brython.js"></script>\n'
+        '<script src="/brython_stdlib.js"></script>\n'
+        "</head>\n"
+        '<body onload="brython()">\n'
+        '<script type="text/python">\n'
+        f"{program}\n"
+        "</script>\n</body>\n</html>\n"
     )
 
 
-def _sign_form(path: str, solved: bool) -> str:
-    phrase = ""
+def _debug_page(stage: str, flash: str) -> str:
+    script = (
+        'document.select_one("head") <= TITLE("Jar")\n'
+        "header = HEADER()\n"
+        'header <= H1("Jar")\n'
+        "document <= header\n"
+        f"for line in {_py(debug_text(stage, flash))}.splitlines():\n"
+        "    if line:\n"
+        "        document <= P(line)\n"
+    )
+    return _page("Jar", script)
+
+
+def _code_page(path: str) -> str:
+    script = (
+        'document.select_one("head") <= TITLE("Enter")\n'
+        "header = HEADER()\n"
+        'header <= H1("Enter")\n'
+        "document <= header\n"
+        f'form = FORM(method="post", action={_py(path)})\n'
+        'form <= LABEL("Code ") <= INPUT(name="code", autocomplete="off")\n'
+        'form <= BUTTON("Enter", type="submit")\n'
+        "document <= form\n"
+    )
+    return _page("Enter", script)
+
+
+def _notice(text: str) -> str:
+    script = (
+        'document.select_one("head") <= TITLE("Jar")\n'
+        "header = HEADER()\n"
+        'header <= H1("Jar")\n'
+        "document <= header\n"
+        f"document <= P({_py(text)})\n"
+    )
+    return _page("Jar", script)
+
+
+def _rows(entries: list[dict]) -> list[list[str]]:
+    rows = []
+    for entry in entries:
+        name = str(entry.get("initials") or "")
+        message = str(entry.get("message") or "")
+        if name:
+            rows.append([name, message])
+    return rows
+
+
+def _listing_script(rows: list[list[str]]) -> str:
+    return (
+        "listing = UL()\n"
+        "document <= listing\n"
+        f"rows = {_py(rows)}\n"
+        "if not rows:\n"
+        '    listing <= LI("No one has signed yet.")\n'
+        "else:\n"
+        "    for name, message in rows:\n"
+        '        listing <= LI(name + " \u2014 " + message if message else name)\n'
+    )
+
+
+def _phrase_page(
+    path: str,
+    lead: str,
+    note: str,
+    solved: bool,
+    entries: list[dict],
+) -> str:
+    fields = ""
     if not solved:
-        phrase = (
-            '<label>What did they say? <input name="phrase" autocomplete="off"></label> '
+        fields = (
+            'form <= LABEL("What did they say? ") <= INPUT(name="phrase", autocomplete="off")\n'
         )
     button = "Sign" if solved else "Enter"
-    action = escape(path, quote=True)
-    return (
-        f'<form method="post" action="{action}">'
-        + phrase
-        + '<label>Name or initials <input name="initials" maxlength="24" autocomplete="off"></label> '
-        '<label>Message <input name="message" maxlength="160" autocomplete="off"></label> '
-        f'<button type="submit">{button}</button>'
-        "</form>"
+    note_line = f"document <= P({_py(note)})\n" if note else ""
+    script = (
+        'document.select_one("head") <= TITLE("After the code")\n'
+        "header = HEADER()\n"
+        'header <= H1("After the code")\n'
+        "document <= header\n"
+        f"document <= P({_py(lead)})\n"
+        + note_line
+        + f'form = FORM(method="post", action={_py(path)})\n'
+        + fields
+        + 'form <= LABEL("Name or initials ") <= INPUT(name="initials", maxlength="24", autocomplete="off")\n'
+        + 'form <= LABEL("Message ") <= INPUT(name="message", maxlength="160", autocomplete="off")\n'
+        + f'form <= BUTTON({_py(button)}, type="submit")\n'
+        + "document <= form\n"
+        + 'document <= H2("Challengers")\n'
+        + _listing_script(_rows(entries))
+    )
+    return _page("After the code", script)
+
+
+def _board_page(entries: list[dict]) -> str:
+    script = (
+        'document.select_one("head") <= TITLE("Challengers")\n'
+        "header = HEADER()\n"
+        'header <= H1("Challengers")\n'
+        "document <= header\n"
+        + _listing_script(_rows(entries))
+    )
+    return _page("Challengers", script)
+
+
+def _stage3_page(request: web.Request, note: str = "", solved: bool = False) -> str:
+    lead = "That is the one." if solved else "Ask someone who was there."
+    return _phrase_page(
+        _state(request).secret_path,
+        lead,
+        note,
+        solved,
+        _board(request),
     )
 
 
@@ -404,20 +517,6 @@ def _board(request: web.Request) -> list[dict]:
         return load_public(state.scoreboard, _secrets(state))
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
         return []
-
-
-def _board_list(entries: list[dict]) -> str:
-    rows = []
-    for entry in entries:
-        name = escape(str(entry.get("initials", "")))
-        message = escape(str(entry.get("message", "")))
-        if not name:
-            continue
-        if message:
-            rows.append(f"<li>{name} — {message}</li>")
-        else:
-            rows.append(f"<li>{name}</li>")
-    return "".join(rows) if rows else "<li>No one has signed yet.</li>"
 
 
 def _wants_html(request: web.Request) -> bool:
