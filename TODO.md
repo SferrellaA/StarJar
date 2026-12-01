@@ -54,7 +54,7 @@ Stage jump is a shell command, not a page on the LAN. A player who can see the j
 - `jump phase1` — real hunt. This disconnects `wlan0` and kills this SSH session unless ethernet is up. Say so before doing it.
 - `jump phase2` — web stage up on the current network, Morse the phase-two code. Do not drop Wi-Fi.
 - `jump phase3` — blue and yellow on the strip. The code has not been accepted. Do not drop Wi-Fi.
-- `jump victory` — phrase page, color cycle on the strip, no radio change.
+- `jump victory` — color cycle on the strip, the scoreboard can take a name once, no radio change.
 - `jump leds` — LED self-test.
 
 ## Challenge mode
@@ -98,13 +98,14 @@ Sloppy on purpose, jailed for real. Several ways through, none of them a shell:
 
 No PHP. No player shell, command injection, webshell, or sudo. That idea belonged to a different CTF.
 
-After the code is accepted, the page asks for the phrase a person tells the
-player. The source holds only its SHA-256. The page hashes the guess and
+After the code is accepted, the secret page asks only for the phrase a person
+tells the player. A match switches the jar to victory and sends the browser to
+`/scoreboard`. The source holds only its SHA-256. The page hashes the guess and
 compares. There is no trivia file.
 
 ## Scoreboard
 
-Persistent across unplug. After the phase-two code is accepted, that page asks for the phrase, a name or initials, and a short message, and lists who has signed. Best-effort sanitation on both strings. The phrase has to match before a line is written. That write works once per boot, then the jar sends the browser to `/scoreboard`. The once-only gate lives with the attempt, under `/run/starjar`, not in the scoreboard file. Unplug clears the gate. Stored fields are initials, message, and time. Atomic write (temp file, then rename) plus a backup, because the reset method is pulling the plug. Store the board outside the challenge tree, for example `/var/lib/starjar/scoreboard.json`. A public route may return those fields, and the opening page shows that list. The sloppy file reader must not be how it is served, and must not be able to reach it.
+Persistent across unplug. `/scoreboard` lists who has signed. While the jar is in victory, and only then, that page also asks for a name or initials and a short message. Best-effort sanitation on both strings. That write works once per boot. The once-only gate lives with the attempt, under `/run/starjar`, not in the scoreboard file. Unplug clears the gate. Outside victory those two boxes are not on the page, and a post does not write. Stored fields are initials, message, and time. Atomic write (temp file, then rename) plus a backup, because the reset method is pulling the plug. Store the board outside the challenge tree, for example `/var/lib/starjar/scoreboard.json`. A public route may return those fields, and the opening page shows that list. The sloppy file reader must not be how it is served, and must not be able to reach it.
 
 Attempt secrets and the scoreboard are different state. Do not put them in the same file.
 

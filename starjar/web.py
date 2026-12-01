@@ -24,7 +24,6 @@ TAUNT_PATH = "Nothing in the jar by that name."
 TAUNT_CODE = "That is not what the jar is spelling."
 TAUNT_PHRASE = "That is not what they said."
 STAGE3_COOKIE = "starjar-stage3"
-FINAL_COOKIE = "starjar-final"
 _SIGN_LOCK = threading.Lock()
 TEXT_SUFFIXES = {".py", ".txt", ".toml", ".md", ".html", ".css"}
 
@@ -43,6 +42,8 @@ class AppState:
     stage: str = "phase2"
     # Digest of the phrase a person says. Not the phrase.
     keeper_sha256: str = KEEPER_SHA256
+    # Set when this boot's code was accepted. Not a cookie, so a phone can lose that and still finish.
+    code_accepted: bool = False
     signed: bool = False
     # Service wires these to the LED loop. Tests may leave them unset.
     on_stage: Callable[[str], None] | None = None
@@ -73,6 +74,7 @@ def make_app(state: AppState) -> web.Application:
     app.router.add_get("/get/", listing_root)
     app.router.add_get("/get/{path:.*}", read_tail)
     app.router.add_get("/scoreboard", scoreboard_route)
+    app.router.add_post("/scoreboard", scoreboard_submit)
     return app
 
 
@@ -94,9 +96,6 @@ async def guard(request: web.Request, handler):
 
 
 async def index(request: web.Request) -> web.StreamResponse:
-    state = _state(request)
-    if state.stage == "victory":
-        return web.Response(text=_stage3_page(request), content_type="text/html")
     return await _www(request, "index.html")
 
 
@@ -165,28 +164,29 @@ async def debrief_form(request: web.Request) -> web.Response:
     # The form is phase three. Blue and yellow until the phrase is accepted.
     if state.stage == "phase2":
         _advance(state, "phase3")
+    if _may_offer_phrase(request, state):
+        return web.Response(text=_phrase_page(state.secret_path), content_type="text/html")
     return web.Response(text=_code_page(state.secret_path), content_type="text/html")
 
 
 async def debrief_submit(request: web.Request) -> web.Response:
     state = _state(request)
     form = await request.post()
-    phrase = _text(form.get("phrase"))
-    initials = _text(form.get("initials"))
-    message = _text(form.get("message"))
-    # A phrase with no LED cookie is just a wrong code. Do not confirm the second gate.
-    if phrase and _may_offer_phrase(request, state):
-        return _phrase_result(request, state, phrase.strip(), initials, message)
-    if _final_ok(request, state):
-        return _sign_or_ask(request, state, initials, message)
-    given = _text(form.get("code"))
+    phrase = _text(form.get("phrase")).strip()
+    # A phrase before the code is accepted is just a wrong code. Do not confirm the second gate.
+    # An empty phrase field is still that form, not a code guess.
+    posted_phrase = "phrase" in form and "code" not in form
+    if (phrase or posted_phrase) and _may_offer_phrase(request, state):
+        return _phrase_result(request, state, phrase)
+    given = _text(form.get("code")).strip()
     if not _same(given, state.attempt.code):
         _fail(state)
         return web.Response(text=_notice(TAUNT_CODE), content_type="text/html")
+    _mark_code_accepted(state)
     # The code opens the phrase. The strip stays blue and yellow until that matches.
     if state.stage != "victory":
         _advance(state, "phase3")
-    response = web.Response(text=_stage3_page(request), content_type="text/html")
+    response = web.Response(text=_phrase_page(state.secret_path), content_type="text/html")
     response.set_cookie(
         STAGE3_COOKIE,
         _stage3_token(state.attempt.code),
@@ -211,8 +211,19 @@ async def read_tail(request: web.Request) -> web.StreamResponse:
 async def scoreboard_route(request: web.Request) -> web.Response:
     entries = _board(request)
     if _wants_html(request):
-        return web.Response(text=_board_page(entries), content_type="text/html")
+        return web.Response(text=_board_page(request, entries), content_type="text/html")
     return web.json_response(entries)
+
+
+async def scoreboard_submit(request: web.Request) -> web.Response:
+    state = _state(request)
+    # The boxes are not on the page unless this boot is already in victory.
+    if state.stage != "victory":
+        raise web.HTTPMethodNotAllowed(method="POST", allowed_methods={"GET"})
+    if _already_signed(state):
+        raise web.HTTPSeeOther("/scoreboard")
+    form = await request.post()
+    return _sign_or_ask(request, state, _text(form.get("initials")), _text(form.get("message")))
 
 
 def _serve_tree(request: web.Request, requested: str) -> web.StreamResponse:
@@ -380,119 +391,114 @@ def _listing_script(rows: list[list[str]]) -> str:
     )
 
 
-def _phrase_page(
-    path: str,
-    lead: str,
-    note: str,
-    solved: bool,
-    entries: list[dict],
-) -> str:
-    fields = ""
-    if not solved:
-        fields = (
-            'form <= LABEL("What did they say? ") <= INPUT(name="phrase", autocomplete="off")\n'
-        )
-    button = "Sign" if solved else "Enter"
+def _phrase_page(path: str, note: str = "") -> str:
     note_line = f"document <= P({_py(note)})\n" if note else ""
     script = (
         'document.select_one("head") <= TITLE("After the code")\n'
         "header = HEADER()\n"
         'header <= H1("After the code")\n'
         "document <= header\n"
-        f"document <= P({_py(lead)})\n"
+        'document <= P("Ask someone who was there.")\n'
         + note_line
         + f'form = FORM(method="post", action={_py(path)})\n'
-        + fields
-        + 'form <= LABEL("Name or initials ") <= INPUT(name="initials", maxlength="24", autocomplete="off")\n'
-        + 'form <= LABEL("Message ") <= INPUT(name="message", maxlength="160", autocomplete="off")\n'
-        + f'form <= BUTTON({_py(button)}, type="submit")\n'
+        + 'form <= LABEL("What did they say? ") <= INPUT(name="phrase", autocomplete="off")\n'
+        + 'form <= BUTTON("Enter", type="submit")\n'
         + "document <= form\n"
-        + 'document <= H2("Challengers")\n'
-        + _listing_script(_rows(entries))
     )
     return _page("After the code", script)
 
 
-def _board_page(entries: list[dict]) -> str:
+def _board_page(request: web.Request, entries: list[dict], note: str = "") -> str:
+    note_line = f"document <= P({_py(note)})\n" if note else ""
+    form = ""
+    if _may_sign(request):
+        form = (
+            'form = FORM(method="post", action="/scoreboard")\n'
+            'form <= LABEL("Name or initials ") <= INPUT(name="initials", maxlength="24", autocomplete="off")\n'
+            'form <= LABEL("Message ") <= INPUT(name="message", maxlength="160", autocomplete="off")\n'
+            'form <= BUTTON("Sign", type="submit")\n'
+            "document <= form\n"
+        )
     script = (
         'document.select_one("head") <= TITLE("Challengers")\n'
         "header = HEADER()\n"
         'header <= H1("Challengers")\n'
         "document <= header\n"
+        + note_line
+        + form
         + _listing_script(_rows(entries))
     )
     return _page("Challengers", script)
 
 
-def _stage3_page(request: web.Request, note: str = "", solved: bool = False) -> str:
-    lead = "That is the one." if solved else "Ask someone who was there."
-    return _phrase_page(
-        _state(request).secret_path,
-        lead,
-        note,
-        solved,
-        _board(request),
-    )
-
-
-def _phrase_result(
-    request: web.Request,
-    state: AppState,
-    given: str,
-    initials: str,
-    message: str,
-) -> web.Response:
+def _phrase_result(request: web.Request, state: AppState, given: str) -> web.Response:
     if not phrase_matches(given, state.keeper_sha256):
         _fail(state)
-        return web.Response(text=_stage3_page(request, TAUNT_PHRASE), content_type="text/html")
+        return web.Response(text=_phrase_page(state.secret_path, TAUNT_PHRASE), content_type="text/html")
     _advance(state, "victory")
-    if _already_signed(state):
-        raise web.HTTPSeeOther("/scoreboard")
-    if not initials.strip():
-        return _ask_for_name(request, state, "")
-    return _sign_or_ask(request, state, initials, message)
+    raise web.HTTPSeeOther("/scoreboard")
 
 
 def _sign_or_ask(request: web.Request, state: AppState, initials: str, message: str) -> web.Response:
     if _already_signed(state):
         raise web.HTTPSeeOther("/scoreboard")
     if not initials.strip():
-        return _ask_for_name(request, state, "Write a name or initials.")
+        return _ask_for_name(request, "Write a name or initials.")
     with _SIGN_LOCK:
         if _already_signed(state):
             raise web.HTTPSeeOther("/scoreboard")
         try:
             record(state.scoreboard, initials, message, secrets=_secrets(state))
         except ValueError:
-            return _ask_for_name(request, state, "Write a name or initials.")
+            return _ask_for_name(request, "Write a name or initials.")
         except OSError:
-            return _ask_for_name(request, state, "The jar could not keep that.")
+            return _ask_for_name(request, "The jar could not keep that.")
         _mark_signed(state)
     raise web.HTTPSeeOther("/scoreboard")
 
 
-def _ask_for_name(request: web.Request, state: AppState, note: str) -> web.Response:
-    response = web.Response(text=_stage3_page(request, note, solved=True), content_type="text/html")
-    response.set_cookie(
-        FINAL_COOKIE,
-        _final_token(state.attempt.code),
-        httponly=True,
-        samesite="Lax",
-        path="/",
-    )
-    return response
+def _ask_for_name(request: web.Request, note: str) -> web.Response:
+    return web.Response(text=_board_page(request, _board(request), note), content_type="text/html")
 
 
 def _already_signed(state: AppState) -> bool:
     if state.signed:
         return True
-    path = _signed_path(state)
+    path = _attempt_file(state, "signed")
     return path is not None and path.is_file()
 
 
 def _mark_signed(state: AppState) -> None:
     state.signed = True
-    path = _signed_path(state)
+    _mark_file(state, "signed")
+
+
+def _code_accepted(state: AppState) -> bool:
+    if state.code_accepted:
+        return True
+    path = _attempt_file(state, "code_ok")
+    if path is not None and path.is_file():
+        state.code_accepted = True
+        return True
+    return False
+
+
+def _mark_code_accepted(state: AppState) -> None:
+    state.code_accepted = True
+    _mark_file(state, "code_ok")
+
+
+def _attempt_file(state: AppState, name: str) -> Path | None:
+    if state.attempt_dir is None:
+        return None
+    path = state.attempt_dir / name
+    if path.is_symlink():
+        return None
+    return path
+
+
+def _mark_file(state: AppState, name: str) -> None:
+    path = _attempt_file(state, name)
     if path is None:
         return
     try:
@@ -500,15 +506,6 @@ def _mark_signed(state: AppState) -> None:
     except FileExistsError:
         return
     os.close(fd)
-
-
-def _signed_path(state: AppState) -> Path | None:
-    if state.attempt_dir is None:
-        return None
-    path = state.attempt_dir / "signed"
-    if path.is_symlink():
-        return None
-    return path
 
 
 def _board(request: web.Request) -> list[dict]:
@@ -536,14 +533,16 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _may_sign(request: web.Request) -> bool:
+    state = _state(request)
+    return state.stage == "victory" and not _already_signed(state)
+
+
 def _may_offer_phrase(request: web.Request, state: AppState) -> bool:
-    if state.stage == "victory":
+    if state.stage == "victory" or _code_accepted(state):
         return True
+    # A browser that kept the cookie can finish after this process forgot the flag.
     return _cookie_ok(request, state, STAGE3_COOKIE, _stage3_token(state.attempt.code))
-
-
-def _final_ok(request: web.Request, state: AppState) -> bool:
-    return _cookie_ok(request, state, FINAL_COOKIE, _final_token(state.attempt.code))
 
 
 def _cookie_ok(request: web.Request, state: AppState, name: str, expected: str) -> bool:
@@ -552,10 +551,6 @@ def _cookie_ok(request: web.Request, state: AppState, name: str, expected: str) 
 
 def _stage3_token(code: str) -> str:
     return hmac.new(code.encode("ascii"), b"starjar-stage3", "sha256").hexdigest()
-
-
-def _final_token(code: str) -> str:
-    return hmac.new(code.encode("ascii"), b"starjar-final", "sha256").hexdigest()
 
 
 def _same(given: str, expected: str) -> bool:

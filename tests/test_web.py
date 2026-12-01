@@ -72,7 +72,8 @@ async def test_debug_hides_the_code_and_secret_route_requires_it(tmp_path: Path)
         assert "What did they say?" in right_body
         assert f'action="{GATE}"' in right_body
         assert "/debrief" not in right_body
-        assert "Name or initials" in right_body
+        assert "Name or initials" not in right_body
+        assert 'name="message"' not in right_body
         assert "STOP DOING" not in right_body
         assert attempt.code not in right_body
         assert "Traceback" not in right_body
@@ -154,6 +155,8 @@ async def test_jail_over_http_and_scoreboard_is_not_the_reader(tmp_path: Path):
         assert "AL" in shown_body
         assert "Q7K2" not in shown_body
         assert "code" not in shown_body
+        assert 'name="initials"' not in shown_body
+        assert 'name="message"' not in shown_body
 
         page = await client.get("/")
         assert page.status == 200
@@ -196,14 +199,20 @@ async def test_keeper_phrase_is_asked_for_and_never_shown(tmp_path: Path):
         assert state.keeper_sha256 not in wrong_body
         assert "That is the one." not in wrong_body
 
-        right = await client.post(GATE, data={"phrase": phrase})
-        right_body = await right.text()
+        right = await client.post(GATE, data={"phrase": phrase}, allow_redirects=False)
+        assert right.status == 303
+        assert right.headers["Location"].endswith("/scoreboard")
         assert state.stage == "victory"
-        assert "That is the one." in right_body
-        assert "Name or initials" in right_body
-        assert phrase not in right_body
-        assert state.keeper_sha256 not in right_body
-        assert attempt.code not in right_body
+        assert phrase not in right.headers["Location"]
+        assert state.keeper_sha256 not in right.headers.get("Location", "")
+        assert attempt.code not in right.headers.get("Location", "")
+        board = await client.get("/scoreboard", headers={"Accept": "text/html"})
+        board_body = await board.text()
+        assert "Name or initials" in board_body
+        assert 'name="message"' in board_body
+        assert phrase not in board_body
+        assert state.keeper_sha256 not in board_body
+        assert attempt.code not in board_body
 
 
 async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_path: Path):
@@ -226,10 +235,10 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
 
             opened = await client.post(GATE, data={"code": attempt.code})
             opened_body = await opened.text()
-            assert "Name or initials" in opened_body
-            assert 'name="message"' in opened_body
-            assert "Sam" in opened_body
-            assert "was here" in opened_body
+            assert "What did they say?" in opened_body
+            assert "Name or initials" not in opened_body
+            assert 'name="message"' not in opened_body
+            assert "Sam" not in opened_body
             assert attempt.code not in opened_body
             assert attempt.sid not in opened_body
 
@@ -238,8 +247,10 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
                 data={"phrase": "nope", "initials": "Nope", "message": "hi"},
             )
             assert TAUNT_PHRASE in await wrong.text()
+            assert "Name or initials" not in await wrong.text()
             assert "Nope" not in state.scoreboard.read_text(encoding="utf-8")
 
+            client.session.cookie_jar.clear()
             signed = await client.post(
                 GATE,
                 data={
@@ -253,6 +264,30 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
             assert signed.headers["Location"].endswith("/scoreboard")
             assert phrase not in signed.headers["Location"]
             assert attempt.code not in signed.headers.get("Location", "")
+            assert "Al" not in state.scoreboard.read_text(encoding="utf-8")
+            assert state.stage == "victory"
+
+            waiting = await client.get("/scoreboard", headers={"Accept": "text/html"})
+            waiting_body = await waiting.text()
+            assert "Name or initials" in waiting_body
+            assert 'name="message"' in waiting_body
+            assert "Sam" in waiting_body
+            assert "was here" in waiting_body
+
+            blank = await client.post("/scoreboard", data={"initials": "  ", "message": "hi"})
+            assert "Write a name or initials." in await blank.text()
+            assert not (state.attempt_dir / "signed").exists()
+
+            kept = await client.post(
+                "/scoreboard",
+                data={
+                    "initials": " <b>Al</b> ",
+                    "message": "<script>alert(1)</script> Q7K2",
+                },
+                allow_redirects=False,
+            )
+            assert kept.status == 303
+            assert kept.headers["Location"].endswith("/scoreboard")
 
             board = await client.get("/scoreboard", headers={"Accept": "text/html"})
             body = await board.text()
@@ -264,6 +299,7 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
             assert "Sam" in body
             assert "was here" in body
             assert attempt.code not in body
+            assert 'name="initials"' not in body
             stored = state.scoreboard.read_text(encoding="utf-8")
             assert stored.count("Al") == 1
             assert "Q7K2" not in stored
@@ -274,8 +310,8 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
             assert phrase not in flag
 
             again = await client.post(
-                GATE,
-                data={"phrase": phrase, "initials": "Bea", "message": "second"},
+                "/scoreboard",
+                data={"initials": "Bea", "message": "second"},
                 allow_redirects=False,
             )
             assert again.status == 303
@@ -292,18 +328,26 @@ async def test_final_stage_signs_once_per_boot_and_sends_them_to_the_board(tmp_p
             keeper_sha256=state.keeper_sha256,
         )
         async with TestClient(TestServer(make_app(restarted))) as client:
-            await client.post(GATE, data={"code": attempt.code})
+            client.session.cookie_jar.clear()
             late = await client.post(
                 GATE,
                 data={"phrase": phrase, "initials": "Cy", "message": "after restart"},
                 allow_redirects=False,
             )
             assert late.status == 303
+            assert late.headers["Location"].endswith("/scoreboard")
+            denied = await client.post(
+                "/scoreboard",
+                data={"initials": "Cy", "message": "after restart"},
+                allow_redirects=False,
+            )
+            assert denied.status == 303
             assert "Cy" not in state.scoreboard.read_text(encoding="utf-8")
     finally:
-        flag = state.attempt_dir / "signed"
-        if flag.exists() or flag.is_symlink():
-            flag.unlink()
+        for name in ("signed", "code_ok"):
+            flag = state.attempt_dir / name
+            if flag.exists() or flag.is_symlink():
+                flag.unlink()
         state.attempt_dir.rmdir()
 
 
@@ -436,11 +480,16 @@ async def test_the_secret_page_changes_the_strip_stage(tmp_path: Path):
         assert fails == ["fail", "fail"]
         assert phrase not in await missed.text()
 
-        solved = await client.post(GATE, data={"phrase": phrase})
-        assert "That is the one." in await solved.text()
+        solved = await client.post(GATE, data={"phrase": phrase}, allow_redirects=False)
+        assert solved.status == 303
+        assert solved.headers["Location"].endswith("/scoreboard")
         assert state.stage == "victory"
         assert seen == ["phase3", "victory"]
-        assert phrase not in await solved.text()
+        assert phrase not in solved.headers["Location"]
+        home = await client.get("/")
+        assert "What did they say?" not in await home.text()
+        quiet = await client.get("/scoreboard", headers={"Accept": "text/html"})
+        assert "Name or initials" in await quiet.text()
 
 
 async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):
@@ -464,7 +513,7 @@ async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):
             right = await client.post(state.secret_path, data={"code": LOCAL_CODE})
             body = await right.text()
             assert "What did they say?" in body
-            assert "Name or initials" in body
+            assert "Name or initials" not in body
             assert "STOP DOING" not in body
             assert LOCAL_CODE not in body
             assert "Traceback" not in body
