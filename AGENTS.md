@@ -1,8 +1,8 @@
 # StarJar
 
 Heritage-room CTF on a Raspberry Pi Zero W. Art piece in front, puzzle behind it.
-The plan is `TODO.md`. Read it before editing. Do not implement it unless this
-session was asked to. Do not revive the ESP32 / Plasma design from the sketches.
+How it is put together is `MAINTAINERS.md`. Read that and this file before editing.
+Do not revive the ESP32 / Plasma design. Those sketches are gone.
 
 ## Facts that are easy to "fix" and must not be fixed
 
@@ -10,18 +10,14 @@ session was asked to. Do not revive the ESP32 / Plasma design from the sketches.
 - Mode follows the radio. Associated to a NetworkManager profile a person created from a shell: diagnostic. Not associated, and no such SSID in the scan: challenge. There is no home-SSID constant and no jumper.
 - Profiles named `starjar-attempt-*` are the phase-one hunt. They do not count as operator networks. Never set them autoconnect. Delete leftovers before the mode check.
 - Attempt secrets live in `/run/starjar` only. Unplug is the reset. The scoreboard is the exception: it persists on disk, outside the web jail, and must survive unplug. The backup is there because the plug can tear the main file. Read it if the main file is missing or corrupt. Fsync before rename. Do not "simplify" that away.
-- Stage 3 is the phrase a person tells the player. There is no trivia file. `starjar/keeper.py` holds only the SHA-256 of that phrase. The page hashes what was typed and compares. That is not encryption, and there is nothing to decrypt. Guessing the input from the digest is an accepted path. Do not put the plaintext in the repo or on the jar. Do not replace the digest with the plaintext. Do not bring the trivia file back.
+- Stage 3 is the phrase a person tells the player. There is no trivia file. `starjar/keeper.py` holds only the SHA-256 of that phrase. The server hashes the posted text and compares. That is not encryption, and there is nothing to decrypt. Guessing the input from the digest is an accepted path. Do not put the plaintext in the repo, the page, or on the jar. Do not replace the digest with the plaintext. Do not bring the trivia file back.
 - Brython stays. Self-host the JS. Do not load it from a CDN. Do not gitignore it again.
 - The strip data pin is GPIO 18 (PWM), already wired, with 5V and ground. Do not migrate it to SPI. `rpi_ws281x` is the driver. SPI was enabled earlier by mistake. It is not the data path.
 - No PHP, no player shell, no command injection, no webshell. File reads stay inside the challenge tree after a realpath check. A sloppy server is the puzzle. A path onto the Pi is a different project.
 - The code page is not `/debrief`. It is a random 16-letter lowercase path, new each boot, stored in `/run/starjar/gate` with the attempt. `/get/*` names it. `robots.txt` is back and does not. There is no routes backup. Do not print the path.
-- `test13.py` has a dead router password. Cut it when retiring the old sketches. Do not restore it. Do not rewrite history for it unless asked.
+- `test13.py` had a dead router password. It is gone with the old sketches. Do not restore it. Do not rewrite history for it unless asked.
 - Figures are Brython generators in `challenge_tree/images/*.py`. The page fetches them through `/get/images` and draws the SVG they return. They are a red herring, not a secret. An empty images directory must not crash the page. Do not replace them with raster stand-ins. `scripts/figures.md` is what each picture is supposed to look like. `scripts/render-figures.sh` renders a gallery for that check.
 - The Pi is armv6 (Raspbian 13) with system Python 3.13. uv cannot install its own CPython there. Stay on 3.13. aiohttp stays pinned to the trixie package (3.11.16) so the Pi does not need a source build. That package is already installed. Do not pip or uv install aiohttp on the board, and do not remove it to "match" a venv.
-
-## TODO
-
-When an item in `TODO.md` is done, delete it. Do not mark it complete, check it off, or leave it as a record of finished work.
 
 ## Git
 
@@ -36,7 +32,7 @@ The user controls git. Do not commit, stage, push, tag, rebase, reset, or otherw
 - Apt sources are HTTP, not HTTPS. With no upstream route, run a localhost HTTP proxy on Windows and `ssh -R 127.0.0.1:8888:127.0.0.1:8888` to the Pi, then `Acquire::http::Proxy=http://127.0.0.1:8888`. A one-connection proxy needs `Acquire::Queue-Mode=access`. Stop both when the install is done. Do not leave the proxy listening.
 - No RTC. NTP is enabled and cannot sync without a route. A reboot loses the clock. Apt then rejects signatures as "Not live until ...". Set UTC with `sudo -n date -u -s` from the host before apt. Do not disable signature checks to get past that.
 - Do not assume the bench SSID is visible. A saved operator profile may exist while `wlan0` is disconnected and that SSID is absent from the scan. USB is the reliable shell. Do not join a neighbor network that happens to be visible. Do not delete operator profiles. Do not dump NetworkManager secrets. A phase-one hunt still disconnects Wi-Fi and drops SSH unless ethernet is up.
-- Diagnostic stage jumps are shell commands, not a LAN page. See `TODO.md`. `jump phase1-dry` and `jump phase2` must be possible without leaving the operator network. `jump phase1` will kill the SSH session. Warn before running it.
+- Diagnostic stage jumps are shell commands, not a LAN page. See `MAINTAINERS.md`. `jump phase1-dry` and `jump phase2` must be possible without leaving the operator network. `jump phase1` will kill the SSH session. Warn before running it.
 - Do not reboot the Pi unless asked. Do not install PHP or a second web server.
 - Do not print the SID or the phase-two code to the journal or to the USB gadget serial. `serial-getty` on `ttyGS0` is up.
 

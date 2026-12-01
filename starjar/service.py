@@ -192,7 +192,7 @@ def main() -> None:
         helper.delete_attempts()
     except RadioError:
         _log("could not delete an attempt profile")
-    # /run/starjar/hold keeps the bench dark. Unplug clears it. make jar sets it.
+    # /run/starjar/hold keeps the bench dark. Unplug clears it. The jar tests touch it.
     held = (attempt_dir / "hold").is_file()
     if held:
         mode = "challenge"

@@ -2,7 +2,7 @@
 
 A jar in the unit heritage room. It looks like an art piece. A phone can solve it.
 
-The plan and the constraints are `TODO.md`. Do not treat this file as a walkthrough.
+Constraints are `AGENTS.md`. How it is put together is `MAINTAINERS.md`. Do not treat this file as a walkthrough.
 
 ## Laptop
 
