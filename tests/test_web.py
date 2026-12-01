@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import os
+import time
 from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -361,6 +362,28 @@ def test_committed_tree_names_the_list_and_the_secret_path():
         if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
     ]
     assert figures == []
+
+
+async def test_debug_names_a_live_red_or_green_flash(tmp_path: Path):
+    attempt = Attempt("AB12CD34", "Q7K2")
+    state = _state(tmp_path, attempt)
+    state.strip_cue = ("red", time.monotonic() + 30)
+    app = make_app(state)
+    async with TestClient(TestServer(app)) as client:
+        red = await (await client.get("/debug")).text()
+        assert "The strip is red flashing." in red
+        assert "stage: phase2" in red
+        assert attempt.code not in red
+        assert attempt.sid not in red
+        state.strip_cue = ("green", time.monotonic() + 30)
+        green = await (await client.get("/debug")).text()
+        assert "The strip is green flashing." in green
+        assert "red flashing" not in green
+        state.strip_cue = ("red", time.monotonic() - 1)
+        stale = await (await client.get("/debug")).text()
+        assert "red flashing" not in stale
+        assert "green flashing" not in stale
+        assert stale.strip() == debug_text("phase2")
 
 
 async def test_the_secret_page_changes_the_strip_stage(tmp_path: Path):

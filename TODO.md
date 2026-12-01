@@ -91,7 +91,7 @@ Sloppy on purpose, jailed for real. Several ways through, none of them a shell:
 - Directory listing of the challenge tree. It names `robots.txt`. It does not name the secret path.
 - `robots.txt` overshares the stable paths. It does not name the secret path. No routes backup.
 - `/get/*` returns a 400 and lists the valid pages, including the secret path. That list is how the path is found.
-- A debug route that names the stage. In phase two it says the jar is now spelling the code. It does not contain the code, and it does not name the secret path.
+- A debug route that names the stage. In phase two it says the jar is now spelling the code. A red or green flash adds "red flashing" or "green flashing". It does not contain the code, the Morse letter, or the secret path.
 - The secret path is a random 16-letter lowercase string, different each boot, kept in `/run/starjar/gate`. It accepts only the code on the LEDs. Do not put it back to `/debrief`. Do not print it.
 
 `realpath` the file reads. Reject `..`, absolute paths, and symlinks that leave the challenge tree. An open read would expose NetworkManager profiles and `/home/star/.ssh` to whoever is on the attempt network. Wrong guesses get a taunt, not a traceback.

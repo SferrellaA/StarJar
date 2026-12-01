@@ -41,6 +41,8 @@ from starjar.web import AppState, make_app
 UNIT_S = 0.25
 SETTLE_S = 45
 ACTIVATING_CAP_S = 180
+# After the blinks themselves, so /debug can still name them.
+FLASH_LINGER_S = 1.0
 
 
 def scrub(message: str, secrets: tuple[str, ...]) -> str:
@@ -143,6 +145,22 @@ class Box:
             armed = self.fail_flash
             self.fail_flash = False
             return armed
+
+    def note_flash(self, name: str) -> None:
+        """Publish a red or green cue for /debug. The extra second is so a refresh can still see it."""
+
+        if name not in {"red", "green"}:
+            return
+        hold = JOIN_FLASHES * (JOIN_ON_S + JOIN_OFF_S) + FLASH_LINGER_S
+        with self.lock:
+            self.web.strip_cue = (name, time.monotonic() + hold)
+
+    def clear_flash(self, name: str) -> None:
+        if not name:
+            return
+        with self.lock:
+            if self.web.strip_cue[0] == name:
+                self.web.strip_cue = ("", 0.0)
 
     def live(self, gen: int, cue: int) -> bool:
         with self.lock:
@@ -395,12 +413,27 @@ def _play(signals, strip: SocketStrip, box: Box, gen: int, cue: int) -> None:
 
 
 def _flashes(strip: SocketStrip, box: Box, gen: int, cue: int, color) -> bool:
+    if not box.live(gen, cue):
+        return False
+    name = _flash_name(color)
+    if name:
+        box.note_flash(name)
     for _ in range(JOIN_FLASHES):
         if not _paint_for(strip, box, gen, cue, color, JOIN_ON_S):
+            box.clear_flash(name)
             return False
         if not _paint_for(strip, box, gen, cue, OFF, JOIN_OFF_S):
+            box.clear_flash(name)
             return False
     return True
+
+
+def _flash_name(color) -> str:
+    if color == GREEN:
+        return "green"
+    if color == RED:
+        return "red"
+    return ""
 
 
 def _hold_colors(colors, seconds: float, strip: SocketStrip, box: Box, gen: int, cue: int) -> None:

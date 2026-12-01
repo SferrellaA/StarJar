@@ -1,17 +1,20 @@
 from pathlib import Path
 
 from starjar.mode import Profile, Snapshot
+from starjar.leds import GREEN, RED, FakeStrip
 from starjar.secrets import Attempt
 from starjar.service import (
     Box,
     _attempt,
+    _flash_name,
+    _flashes,
     command_result,
     phase1_still,
     radio_wanted,
     scrub,
     wait_for_mode,
 )
-from starjar.web import AppState
+from starjar.web import AppState, flash_name
 
 
 def test_scrub_removes_attempt_secrets():
@@ -118,6 +121,27 @@ def test_a_wrong_answer_cuts_the_pattern_without_leaving_the_stage():
     assert box.live(gen, cue) is False
     assert box.take_fail_flash() is True
     assert box.live(box.generation, box.cue)
+
+
+def test_debug_hears_only_a_red_or_green_flash():
+    box = _box()
+    box.note_flash("red")
+    assert flash_name(box.web.strip_cue, box.web.strip_cue[1] - 0.1) == "red"
+    box.note_flash(box.attempt.code)
+    assert box.web.strip_cue[0] == "red"
+    box.note_flash("green")
+    assert flash_name(box.web.strip_cue, box.web.strip_cue[1] - 0.1) == "green"
+    assert _flash_name(RED) == "red"
+    assert _flash_name(GREEN) == "green"
+    assert _flash_name((246, 209, 6)) == ""
+    cut = _box()
+    assert _flashes(FakeStrip(1), cut, cut.generation + 1, cut.cue, RED) is False
+    assert cut.web.strip_cue == ("", 0.0)
+    shown = _box()
+    assert _flashes(FakeStrip(1), shown, shown.generation, shown.cue, GREEN) is True
+    assert flash_name(shown.web.strip_cue, shown.web.strip_cue[1] - 0.5) == "green"
+    assert shown.attempt.sid not in shown.web.strip_cue[0]
+    assert shown.attempt.code not in shown.web.strip_cue[0]
 
 
 def test_status_has_no_secret_fields():

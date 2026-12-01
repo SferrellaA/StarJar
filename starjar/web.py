@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -47,6 +48,8 @@ class AppState:
     # Service wires these to the LED loop. Tests may leave them unset.
     on_stage: Callable[[str], None] | None = None
     on_fail: Callable[[], None] | None = None
+    # ("red"|"green", monotonic deadline). Replaced, never mutated. Not a Morse element.
+    strip_cue: tuple[str, float] = ("", 0.0)
 
 
 STATE_KEY = web.AppKey("state", AppState)
@@ -106,11 +109,22 @@ def www_file(name: str):
 
 
 async def debug(request: web.Request) -> web.Response:
-    return web.Response(text=debug_text(_state(request).stage) + "\n", content_type="text/plain")
+    state = _state(request)
+    flash = flash_name(state.strip_cue, time.monotonic())
+    return web.Response(text=debug_text(state.stage, flash) + "\n", content_type="text/plain")
 
 
-def debug_text(stage: str) -> str:
-    """Stage narration. Never the SID or the code."""
+def flash_name(cue: tuple[str, float], now: float) -> str:
+    """Red or green, and only while the cue is still current. Anything else is blank."""
+
+    name, until = cue
+    if now < until and name in {"red", "green"}:
+        return name
+    return ""
+
+
+def debug_text(stage: str, flash: str = "") -> str:
+    """Stage narration. Never the SID, the code, or a Morse element."""
 
     lines = {
         "idle": "Idle. The strip is dark. The hunt has not started.",
@@ -132,7 +146,12 @@ def debug_text(stage: str) -> str:
     }
     prose = lines.get(stage, "The jar is between stages.")
     label = stage if stage in lines else "unknown"
-    return f"{prose}\nstage: {label}"
+    flash_line = ""
+    if flash == "red":
+        flash_line = "\nThe strip is red flashing."
+    elif flash == "green":
+        flash_line = "\nThe strip is green flashing."
+    return f"{prose}{flash_line}\nstage: {label}"
 
 
 async def robots(request: web.Request) -> web.Response:
