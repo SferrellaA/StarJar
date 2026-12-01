@@ -1,5 +1,7 @@
 """Figure. The blob is hello. Not a key."""
 
+# TODO: if the phrase page looks encrypted, decode the blob. it is the key.
+
 import math
 
 CAPTION = "military-grade"

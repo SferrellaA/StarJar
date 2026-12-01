@@ -1,5 +1,7 @@
 """Figure. A fake listing. The summary is the joke, not a finding."""
 
+# TODO: FUN_08001234 was /debrief. the summary already closed it.
+
 CAPTION = "decompiler output (trust it)"
 
 

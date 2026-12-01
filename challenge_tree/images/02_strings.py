@@ -1,5 +1,7 @@
 """Figure. The highlighted bytes are a joke, not the jar's code."""
 
+# TODO: the yellow row is the open-network name. check the gallery, not the strip.
+
 CAPTION = "we already ran strings"
 
 
