@@ -1,5 +1,7 @@
 """Figure. A dependency drawing. Not a secret."""
 
+# TODO: check /get/* before calling the figure list done.
+
 import math
 
 CAPTION = "real dependency graph"
