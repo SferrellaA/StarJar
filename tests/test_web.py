@@ -171,6 +171,7 @@ async def test_keeper_phrase_is_asked_for_and_never_shown(tmp_path: Path):
         opened = await client.post(GATE, data={"code": attempt.code})
         opened_body = await opened.text()
         assert opened.status == 200
+        assert state.stage == "phase3"
         assert "What did they say?" in opened_body
         assert "Ask someone who was there." in opened_body
         assert phrase not in opened_body
@@ -180,6 +181,7 @@ async def test_keeper_phrase_is_asked_for_and_never_shown(tmp_path: Path):
 
         wrong = await client.post(GATE, data={"phrase": "nope"})
         wrong_body = await wrong.text()
+        assert state.stage == "phase3"
         assert TAUNT_PHRASE in wrong_body
         assert "What did they say?" in wrong_body
         assert phrase not in wrong_body
@@ -188,6 +190,7 @@ async def test_keeper_phrase_is_asked_for_and_never_shown(tmp_path: Path):
 
         right = await client.post(GATE, data={"phrase": phrase})
         right_body = await right.text()
+        assert state.stage == "victory"
         assert "That is the one." in right_body
         assert "Name or initials" in right_body
         assert phrase not in right_body
@@ -410,17 +413,24 @@ async def test_the_secret_page_changes_the_strip_stage(tmp_path: Path):
         right = await client.post(GATE, data={"code": attempt.code})
         assert "What did they say?" in await right.text()
         assert attempt.code not in await right.text()
-        assert state.stage == "victory"
-        assert seen == ["phase3", "victory"]
+        assert state.stage == "phase3"
+        assert seen == ["phase3"]
         assert fails == ["fail"]
 
         phrase = "told-by-the-keeper"
         state.keeper_sha256 = hashlib.sha256(phrase.encode("utf-8")).hexdigest()
         missed = await client.post(GATE, data={"phrase": "nope"})
         assert TAUNT_PHRASE in await missed.text()
-        assert state.stage == "victory"
+        assert state.stage == "phase3"
+        assert seen == ["phase3"]
         assert fails == ["fail", "fail"]
         assert phrase not in await missed.text()
+
+        solved = await client.post(GATE, data={"phrase": phrase})
+        assert "That is the one." in await solved.text()
+        assert state.stage == "victory"
+        assert seen == ["phase3", "victory"]
+        assert phrase not in await solved.text()
 
 
 async def test_local_site_serves_the_fixture_without_the_pi(tmp_path: Path):

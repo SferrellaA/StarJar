@@ -139,7 +139,7 @@ def debug_text(stage: str, flash: str = "") -> str:
             "It is not spelling the code."
         ),
         "victory": (
-            "Victory. The page is asking for the phrase. "
+            "Victory. The phrase was accepted. "
             "The strip is cycling colors. It is not spelling the code."
         ),
         "leds": "LED self-test. The strip is not spelling a code.",
@@ -163,7 +163,7 @@ async def robots(request: web.Request) -> web.Response:
 
 async def debrief_form(request: web.Request) -> web.Response:
     state = _state(request)
-    # The form is phase three. The strip stops spelling until the code is accepted.
+    # The form is phase three. Blue and yellow until the phrase is accepted.
     if state.stage == "phase2":
         _advance(state, "phase3")
     action = escape(state.secret_path, quote=True)
@@ -192,7 +192,9 @@ async def debrief_submit(request: web.Request) -> web.Response:
     if not _same(given, state.attempt.code):
         _fail(state)
         return _taunt(TAUNT_CODE, status=200)
-    _advance(state, "victory")
+    # The code opens the phrase. The strip stays blue and yellow until that matches.
+    if state.stage != "victory":
+        _advance(state, "phase3")
     response = web.Response(text=_stage3_page(request), content_type="text/html")
     response.set_cookie(
         STAGE3_COOKIE,
@@ -330,6 +332,7 @@ def _phrase_result(
     if not phrase_matches(given, state.keeper_sha256):
         _fail(state)
         return web.Response(text=_stage3_page(request, TAUNT_PHRASE), content_type="text/html")
+    _advance(state, "victory")
     if _already_signed(state):
         raise web.HTTPSeeOther("/scoreboard")
     if not initials.strip():
